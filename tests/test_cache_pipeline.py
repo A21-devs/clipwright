@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from clipwright import audio, pipeline, scenes, transcribe
+from clipwright import cache as cache_module
 from clipwright.cache import AnalysisCache, cache_path
 from clipwright.probe import MediaInfo
 
@@ -204,3 +205,21 @@ def test_progress_still_reports_transcribe_on_a_hit(video: Path, fakes: Counts, 
     pipeline.analyze(info_for(video), pipeline.Job(source=video), log=lambda _m: None,
                      progress=lambda s, f: events.append((s, f)))
     assert ("transcribe", 0.0) in events and ("transcribe", 1.0) in events
+
+
+def test_unwritable_cache_warns_once_and_stops_trying(video: Path, fakes: Counts, whisper: Whisper,
+                                                      monkeypatch: pytest.MonkeyPatch):
+    attempts: list[str] = []
+
+    def refuse(src: object, _dst: object) -> None:
+        attempts.append(str(src))
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(cache_module.os, "replace", refuse)
+    logs: list[str] = []
+    _sig, words = pipeline.analyze(info_for(video), pipeline.Job(source=video), log=logs.append)
+    assert words  # the run itself carries on
+    assert len(attempts) == 1
+    assert sum("couldn't write" in m for m in logs) == 1
+    assert not cache_path(video).exists()
+    assert not list(video.parent.glob("*.tmp"))

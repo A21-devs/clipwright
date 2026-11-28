@@ -164,7 +164,10 @@ def analyze(info: MediaInfo, job: Job, log: Log,
 
 
 def _save_cache(store: cache.AnalysisCache | None, log: Log) -> None:
-    if store is not None and not store.save():
+    """Saves what changed. Warns once if the cache can't be written and doesn't retry after that."""
+    if store is None or store.unwritable:
+        return
+    if not store.save():
         log(f"couldn't write {store.path.name}, the next run will analyze this video again")
 
 

@@ -50,6 +50,8 @@ class AnalysisCache:
         self.data: dict[str, Any] = self._load() or self._empty()
         # what this instance changed: "audio", "cuts", or ("transcripts", key)
         self._changed: set[str | tuple[str, str]] = set()
+        # set after a save fails (read-only folder, full disk), later saves don't try again
+        self.unwritable = False
 
     @property
     def dirty(self) -> bool:
@@ -160,7 +162,10 @@ class AnalysisCache:
             tmp.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, self.path)
         except OSError:
-            tmp.unlink(missing_ok=True)
+            # the temp file may not exist, or the folder may refuse the delete too
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            self.unwritable = True
             return False
         if self.path == cache_path(self.source):
             # everything from the old file was merged into the new one above
