@@ -2,7 +2,15 @@ import numpy as np
 import pytest
 
 from clipwright.keywords import find, parse, tokens
-from clipwright.segment import KEYWORD_CAP, KEYWORD_WEIGHT, Options, Signals, _window_score, find_clips
+from clipwright.segment import (
+    KEYWORD_CAP,
+    KEYWORD_WEIGHT,
+    Options,
+    Signals,
+    _window_score,
+    candidates,
+    find_clips,
+)
 from clipwright.transcribe import Word
 
 
@@ -112,3 +120,14 @@ def test_one_hit_loses_to_a_much_louder_stretch():
     sig = Signals(0.5, loud, keywords=((300.0, "clutch"),))
     clip = find_clips(sig, Options(count=1, min_len=20, max_len=30))[0]
     assert clip.start <= 50 and clip.end >= 70
+
+
+def test_hit_just_before_a_snapped_start_does_not_count():
+    # the window is floored to the 0.5s hop (20.0s), the clip itself starts at the 20.3s boundary
+    sig = Signals(0.5, flat(100), boundaries=(20.3, 45.3), keywords=((20.1, "clutch"),))
+    snapped = [c for c in candidates(sig, Options(min_len=20, max_len=30, snap=2.5)) if c.start == 20.3]
+    assert snapped and not any(c.reasons for c in snapped)
+    # and a hit right at the snapped start still counts
+    sig = Signals(0.5, flat(100), boundaries=(20.3, 45.3), keywords=((20.3, "clutch"),))
+    snapped = [c for c in candidates(sig, Options(min_len=20, max_len=30, snap=2.5)) if c.start == 20.3]
+    assert snapped and all('said "clutch"' in c.reasons for c in snapped)

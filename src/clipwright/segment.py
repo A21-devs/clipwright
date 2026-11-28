@@ -76,7 +76,10 @@ KEYWORD_CAP = 3
 KEYWORD_TAIL = 1.0  # seconds at the end of a window where a hit doesn't count
 
 
-def _window_score(sig: Signals, a: int, b: int, hook: int) -> tuple[float, list[str]]:
+def _window_score(sig: Signals, a: int, b: int, hook: int,
+                  span: tuple[float, float] | None = None) -> tuple[float, list[str]]:
+    """Score of the hop range [a, b). `span` is the clip's exact (start, end) in seconds when it's
+    known; a and b are floored to the hop, so they can start up to a hop before the clip does."""
     seg = sig.loudness[a:b]
     if len(seg) == 0:
         return float("-inf"), []
@@ -104,7 +107,8 @@ def _window_score(sig: Signals, a: int, b: int, hook: int) -> tuple[float, list[
             reasons.append("scene changes")
     if sig.keywords:
         # a phrase in the last second would be cut off mid-word, or right after it's said
-        hits = sig.keywords[bisect_left(sig.keywords, (t0, "")):bisect_left(sig.keywords, (t1 - KEYWORD_TAIL, ""))]
+        k0, k1 = span or (t0, t1)  # a hit before the real start would be cut off
+        hits = sig.keywords[bisect_left(sig.keywords, (k0, "")):bisect_left(sig.keywords, (k1 - KEYWORD_TAIL, ""))]
         if hits:
             score += KEYWORD_WEIGHT * min(len(hits), KEYWORD_CAP)
             said = list(dict.fromkeys(p for _, p in hits))
@@ -141,7 +145,7 @@ def candidates(sig: Signals, opt: Options, step: float = 1.0) -> list[Clip]:
             if not (opt.min_len <= end - start <= opt.max_len) or start < 0:
                 start, end = t, t + length
             a, b = int(start / sig.hop), int(end / sig.hop)
-            score, reasons = _window_score(sig, a, b, hook)
+            score, reasons = _window_score(sig, a, b, hook, span=(start, end))
             # tiny preference for longer clips when scores tie
             out.append(Clip(round(start, 2), round(end, 2), score + 0.01 * (end - start) / opt.max_len, tuple(reasons)))
         t += step
