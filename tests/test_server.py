@@ -145,6 +145,12 @@ def test_parse_job_platform(video: Path):
     ({"captions": "yes"}, "captions"),
     ({"jumpcut": 1}, "jumpcut"),
     ({"cache": "no"}, "cache must be"),
+    ({"keywords": 5}, "keywords must be"),
+    ({"keywords": ["clutch", 3]}, "keywords must be"),
+    ({"keywords": " , !"}, "no words"),
+    ({"keywords": "x" * 501}, "at most 500"),
+    ({"keywords": ",".join(f"w{i}" for i in range(21))}, "at most 20"),
+    ({"keywords": "clutch", "captions": False}, "need captions"),
     ({"model": "../../evil"}, "model"),
     ({"out": 5}, "out"),
     ({"platform": "myspace"}, "unknown platform"),
@@ -664,3 +670,10 @@ def test_same_link_twice_waits_for_the_first_run(tmp_path: Path, monkeypatch: py
         time.sleep(0.02)
     assert second.state == "done", second.error
     assert first.superseded_by == second.id and second.out_dir == first.out_dir
+
+
+def test_parse_job_keywords(video: Path):
+    assert parse_job({"video": str(video)}).keywords == []
+    assert parse_job({"video": str(video), "keywords": ""}).keywords == []
+    assert parse_job({"video": str(video), "keywords": "Clutch, no way"}).keywords == ["clutch", "no way"]
+    assert parse_job({"video": str(video), "keywords": ["GG", "no way"]}).keywords == ["gg", "no way"]

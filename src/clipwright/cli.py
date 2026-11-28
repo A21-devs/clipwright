@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from . import __version__, copywriting, download, speaker
+from . import __version__, copywriting, download, keywords, speaker
 from .captions import STYLES
 from .pipeline import Job, run
 from .platforms import PLATFORMS, aspect_for, lengths
@@ -48,6 +48,9 @@ def add_job_args(p: argparse.ArgumentParser) -> None:
                    help="let an AI read the transcript of the best candidate moments and help choose the clips: "
                         "claude (Claude Code CLI, no API key), ollama, or openai (LM Studio or any OpenAI-compatible "
                         "server, see CLIPWRIGHT_OPENAI_URL). Only transcript text is sent")
+    p.add_argument("--keywords", metavar="WORDS",
+                   help='comma separated words or phrases to look for in the transcript, like "clutch,no way". '
+                        "Moments where they're said score higher. Whole words, case and punctuation don't matter")
     p.add_argument("--copy", choices=copywriting.BACKENDS,
                    help="write a title, description and hashtags for each clip with an AI (same choices as "
                         "--pick). Only the clip's transcript is sent")
@@ -91,6 +94,12 @@ def check_job_args(args: argparse.Namespace) -> str | None:
         return "--pick reads the transcript, so it can't be used with --no-captions"
     if args.count < 1:
         return "--count must be at least 1"
+    if isinstance(args.keywords, str):  # the raw --keywords text, None when it isn't given
+        args.keywords = keywords.parse(args.keywords)
+        if not args.keywords:
+            return '--keywords needs at least one word, like --keywords "clutch,no way"'
+    if args.keywords and args.no_captions:
+        return "--keywords looks for words in the transcript, so it can't be used with --no-captions"
     try:
         args.min_len, args.max_len = lengths(args.platform, args.min_len, args.max_len)
     except ValueError as e:
@@ -118,6 +127,7 @@ def job_from_args(args: argparse.Namespace, video: Path, out_dir: Path | None, s
         copy=args.copy,
         copy_model=args.copy_model,
         pick=args.pick,
+        keywords=list(args.keywords or []),
         cache=not args.no_cache,
     )
 

@@ -55,3 +55,20 @@ def test_no_cache_flag_reaches_the_job(tmp_path: Path):
         args = build_parser().parse_args(argv)
         assert check_job_args(args) is None
         assert job_from_args(args, video, None, None).cache is expected
+
+
+def test_keywords_flag(tmp_path: Path, capsys):
+    from clipwright.cli import build_parser, check_job_args, job_from_args
+
+    video = tmp_path / "v.mp4"
+    args = build_parser().parse_args([str(video), "--keywords", "Clutch, no way!,clutch"])
+    assert check_job_args(args) is None
+    assert job_from_args(args, video, None, None).keywords == ["clutch", "no way"]
+    args = build_parser().parse_args([str(video)])
+    assert check_job_args(args) is None and job_from_args(args, video, None, None).keywords == []
+
+    video.write_bytes(b"not really a video")
+    assert main([str(video), "--keywords", " , !"]) == 2
+    assert "at least one word" in capsys.readouterr().err
+    assert main([str(video), "--keywords", "clutch", "--no-captions"]) == 2
+    assert "--no-captions" in capsys.readouterr().err

@@ -441,3 +441,20 @@ def test_sdk_tool_takes_cache():
 
     tools = {t.name: t for t in asyncio.run(build_server().list_tools())}
     assert tools["make_clips"].input_schema["properties"]["cache"]["default"] is True
+
+
+def test_make_clips_passes_keywords(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("mcp")
+    from clipwright.mcp_server import build_server
+
+    video = tmp_path / "talk.mp4"
+    video.write_bytes(b"stand-in")
+    jobs: list[pipeline.Job] = []
+    fake_run = _fake_run(tmp_path)
+    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None: jobs.append(job) or fake_run(job))
+    make_clips(str(video), keywords="clutch, No way")
+    assert jobs[0].keywords == ["clutch", "no way"]
+    with pytest.raises(ToolError, match="captions"):
+        make_clips(str(video), keywords="clutch", captions=False)
+    tools = {t.name: t for t in asyncio.run(build_server().list_tools())}
+    assert "keywords" in tools["make_clips"].input_schema["properties"]
