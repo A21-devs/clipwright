@@ -57,6 +57,9 @@ def add_job_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", default="small", help="whisper model size (tiny, base, small, medium, large-v3)")
     p.add_argument("--language", help="force a language code like en (default: auto detect)")
     p.add_argument("--encoder", default="auto", help="auto, h264_nvenc or libx264")
+    p.add_argument("--no-cache", action="store_true",
+                   help="analyze the video from scratch and don't save <video>.clipwright.json next to it (normally "
+                        "the loudness, scene cuts and transcript are saved there so re-runs skip them)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -115,6 +118,7 @@ def job_from_args(args: argparse.Namespace, video: Path, out_dir: Path | None, s
         copy=args.copy,
         copy_model=args.copy_model,
         pick=args.pick,
+        cache=not args.no_cache,
     )
 
 

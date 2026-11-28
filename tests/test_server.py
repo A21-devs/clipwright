@@ -91,6 +91,7 @@ def test_parse_job_defaults(video: Path):
     assert job.render.layout == "blur" and job.captions and job.whisper_model == "small"
     assert not job.render.jumpcut
     assert parse_job({"video": str(video), "jumpcut": True}).render.jumpcut
+    assert job.cache and not parse_job({"video": str(video), "cache": False}).cache
 
 
 def test_form_presets_match_python():
@@ -143,6 +144,7 @@ def test_parse_job_platform(video: Path):
     ({"layout": "stretch"}, "layout"),
     ({"captions": "yes"}, "captions"),
     ({"jumpcut": 1}, "jumpcut"),
+    ({"cache": "no"}, "cache must be"),
     ({"model": "../../evil"}, "model"),
     ({"out": 5}, "out"),
     ({"platform": "myspace"}, "unknown platform"),
