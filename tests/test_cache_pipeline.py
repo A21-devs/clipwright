@@ -223,3 +223,19 @@ def test_unwritable_cache_warns_once_and_stops_trying(video: Path, fakes: Counts
     assert sum("couldn't write" in m for m in logs) == 1
     assert not cache_path(video).exists()
     assert not list(video.parent.glob("*.tmp"))
+
+
+def test_keywords_become_hits_and_are_logged(video: Path, fakes: Counts, whisper: Whisper):
+    logs: list[str] = []
+    sig, _ = pipeline.analyze(info_for(video), pipeline.Job(source=video, keywords=["no way", "clutch"]),
+                              log=logs.append)
+    assert sig.keywords == ((21.0, "no way"),)
+    assert 'keywords: "no way" 1x, "clutch" 0x' in logs
+
+
+def test_keywords_without_a_transcript_warn(video: Path, fakes: Counts, whisper: Whisper):
+    whisper.words = []
+    logs: list[str] = []
+    sig, _ = pipeline.analyze(info_for(video), pipeline.Job(source=video, keywords=["clutch"]), log=logs.append)
+    assert sig.keywords == ()
+    assert any("--keywords can't find anything" in m for m in logs)

@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
@@ -20,6 +21,7 @@ from . import (
     cache,
     copywriting,
     jumpcut,
+    keywords,
     platforms,
     scenes,
     segment,
@@ -63,6 +65,8 @@ class Job:
     copy_model: str | None = None
     # let an AI rate a shortlist of moments by their transcript (aipick.py): a copywriting.BACKENDS name
     pick: str | None = None
+    # boost moments where these are said (keywords.parse output: lowercase, no punctuation)
+    keywords: list[str] = field(default_factory=list)
     # reuse the loudness curve, scene cuts and whisper transcript saved next to the video (cache.py)
     # and save new ones
     cache: bool = True
@@ -151,6 +155,13 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         else:
             log("faster-whisper not installed, skipping captions (pip install clipwright[transcribe])")
 
+    hits = keywords.find(words, job.keywords) if job.keywords else []
+    if job.keywords:
+        if not words:
+            log("warning: no transcript, so --keywords can't find anything")
+        else:
+            counts = Counter(p for _, p in hits)
+            log("keywords: " + ", ".join(f'"{p}" {counts[p]}x' for p in job.keywords))
     boundaries = sorted({round((a + b) / 2, 2) for a, b in quiet} | set(transcribe.sentence_ends(words)))
     sig = segment.Signals(
         hop=job.hop,
@@ -158,6 +169,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         speech=transcribe.speech_density(words, len(db) * job.hop, job.hop) if words else None,
         cuts=tuple(cuts),
         boundaries=tuple(boundaries),
+        keywords=tuple(hits),
     )
     log(f"analysis done in {time.perf_counter() - t:.1f}s ({len(cuts)} cuts, {len(words)} words)")
     return sig, words
@@ -341,7 +353,7 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     manifest = out_dir / "manifest.json"
     _write_manifest(manifest, {"source": str(info.path), "duration": info.duration, "platform": job.platform,
                                "url": job.url, "pick": job.pick, "copy": job.copy, "copy_model": job.copy_model,
-                               "render": asdict(job.render),
+                               "render": asdict(job.render), "keywords": job.keywords,
                                "words": words_file, "clips": results})
     progress("done", 1.0)
     return manifest

@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from . import copywriting, download
+from . import copywriting, download, keywords
 from .captions import STYLES
 from .pipeline import Job, check_layout, mark_clip, rerender_clip, run, write_clip_copy
 from .platforms import aspect_for, lengths
@@ -112,6 +112,30 @@ def _num(body: dict[str, Any], key: str, default: float, lo: float, hi: float) -
 DEFAULT_DOWNLOADS = Path.home() / "Videos" / "clipwright"
 
 
+MAX_KEYWORDS = 20
+MAX_KEYWORDS_TEXT = 500
+
+
+def _keywords(value: object) -> list[str]:
+    """keywords as a comma separated string (the form) or a list of strings (scripts), parsed.
+    Each list item is one phrase. null, "" and [] all mean no keywords."""
+    if value is None or value == "" or value == []:
+        return []
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        size, phrases = sum(len(v) for v in value), keywords.parse_list(value)
+    elif isinstance(value, str):
+        size, phrases = len(value), keywords.parse(value)
+    else:
+        raise BadRequest("keywords must be a comma separated string or a list of strings")
+    if size > MAX_KEYWORDS_TEXT:
+        raise BadRequest(f"keywords can be at most {MAX_KEYWORDS_TEXT} characters")
+    if not phrases:
+        raise BadRequest("keywords has no words in it")
+    if len(phrases) > MAX_KEYWORDS:
+        raise BadRequest(f"at most {MAX_KEYWORDS} keywords")
+    return phrases
+
+
 def parse_job(body: dict[str, Any]) -> Job:
     """Validates a POST /api/jobs body into a Job. Same defaults and limits as the CLI."""
     video = body.get("video")
@@ -179,6 +203,9 @@ def parse_job(body: dict[str, Any]) -> Job:
         copy_model = None  # an empty model box means the backend's default
     if copy_model is not None and (not isinstance(copy_model, str) or not COPY_MODEL_NAME.fullmatch(copy_model)):
         raise BadRequest("copy_model must be a model name like llama3.2 or qwen2.5:7b")
+    phrases = _keywords(body.get("keywords"))
+    if phrases and not captions:
+        raise BadRequest("keywords are looked for in the transcript, so they need captions on")
     use_cache = body.get("cache", True)
     if not isinstance(use_cache, bool):
         raise BadRequest("cache must be true or false")
@@ -204,6 +231,7 @@ def parse_job(body: dict[str, Any]) -> Job:
         pick=pick,
         copy=copy,
         copy_model=copy_model,
+        keywords=phrases,
         cache=use_cache,
     )
 

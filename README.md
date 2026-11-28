@@ -70,8 +70,17 @@ Everything is on a 0.5 second timeline:
 | hook | loudness in the first 3 seconds | shorts live or die on the start |
 | speech | words per second from Whisper | talking segments make better shorts than dead air |
 | scene cuts | ffmpeg's `scene` score on a tiny 5fps copy | some cuts = action, tons of cuts = loading screens (penalized) |
+| keywords | `--keywords` phrases found in the transcript | you know which words mean something good happened |
 
 Every window between `--min` and `--max` seconds gets a score. Start and end points get snapped to silences or sentence ends so clips don't cut mid-word. Then the best non-overlapping windows are picked.
+
+### Steer it with keywords
+
+```bash
+clipwright stream.mp4 -n 6 --keywords "clutch,no way,let's go"
+```
+
+Each time one of them is said inside a window it scores higher (up to three times per clip), and the reason shows `said "clutch"`. Matching is on whole words and ignores case and punctuation, so `no way` matches "No, way!" but `win` doesn't match "wins". Two mentions beat a loud moment where nothing is said, one mention only beats quieter ones. A word in a clip's last second doesn't count, since the clip would end right on it. It needs a transcript (Whisper or subtitles), so it can't be combined with `--no-captions`. The log shows how often each one was found.
 
 ## Platforms
 
