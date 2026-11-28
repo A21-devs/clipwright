@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from clipwright.keywords import find, parse, tokens
+from clipwright.keywords import find, parse, parse_list, tokens
 from clipwright.segment import (
     KEYWORD_CAP,
     KEYWORD_WEIGHT,
@@ -131,3 +131,7 @@ def test_hit_just_before_a_snapped_start_does_not_count():
     sig = Signals(0.5, flat(100), boundaries=(20.3, 45.3), keywords=((20.3, "clutch"),))
     snapped = [c for c in candidates(sig, Options(min_len=20, max_len=30, snap=2.5)) if c.start == 20.3]
     assert snapped and all('said "clutch"' in c.reasons for c in snapped)
+
+
+def test_parse_list_keeps_each_item_whole():
+    assert parse_list(["No, way", "clutch", "CLUTCH!", ""]) == ["no way", "clutch"]

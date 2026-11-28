@@ -149,6 +149,8 @@ def test_parse_job_platform(video: Path):
     ({"keywords": ["clutch", 3]}, "keywords must be"),
     ({"keywords": " , !"}, "no words"),
     ({"keywords": "x" * 501}, "at most 500"),
+    ({"keywords": ["x" * 300, "y" * 201]}, "at most 500"),
+    ({"keywords": [" ", "!"]}, "no words"),
     ({"keywords": ",".join(f"w{i}" for i in range(21))}, "at most 20"),
     ({"keywords": "clutch", "captions": False}, "need captions"),
     ({"model": "../../evil"}, "model"),
@@ -677,3 +679,6 @@ def test_parse_job_keywords(video: Path):
     assert parse_job({"video": str(video), "keywords": ""}).keywords == []
     assert parse_job({"video": str(video), "keywords": "Clutch, no way"}).keywords == ["clutch", "no way"]
     assert parse_job({"video": str(video), "keywords": ["GG", "no way"]}).keywords == ["gg", "no way"]
+    assert parse_job({"video": str(video), "keywords": []}).keywords == []
+    # a list item is one phrase, a comma inside it doesn't split it
+    assert parse_job({"video": str(video), "keywords": ["no, way", "gg"]}).keywords == ["no way", "gg"]

@@ -117,16 +117,18 @@ MAX_KEYWORDS_TEXT = 500
 
 
 def _keywords(value: object) -> list[str]:
-    """keywords as a comma separated string (the form) or a list of strings (scripts), parsed."""
-    if value is None or value == "":
+    """keywords as a comma separated string (the form) or a list of strings (scripts), parsed.
+    Each list item is one phrase. null, "" and [] all mean no keywords."""
+    if value is None or value == "" or value == []:
         return []
     if isinstance(value, list) and all(isinstance(v, str) for v in value):
-        value = ",".join(value)
-    if not isinstance(value, str):
+        size, phrases = sum(len(v) for v in value), keywords.parse_list(value)
+    elif isinstance(value, str):
+        size, phrases = len(value), keywords.parse(value)
+    else:
         raise BadRequest("keywords must be a comma separated string or a list of strings")
-    if len(value) > MAX_KEYWORDS_TEXT:
+    if size > MAX_KEYWORDS_TEXT:
         raise BadRequest(f"keywords can be at most {MAX_KEYWORDS_TEXT} characters")
-    phrases = keywords.parse(value)
     if not phrases:
         raise BadRequest("keywords has no words in it")
     if len(phrases) > MAX_KEYWORDS:

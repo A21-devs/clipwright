@@ -26,9 +26,14 @@ def tokens(text: str) -> list[str]:
 
 def parse(text: str) -> list[str]:
     """Comma separated keywords to normalised phrases, without duplicates or empty entries."""
+    return parse_list(text.split(","))
+
+
+def parse_list(items: list[str]) -> list[str]:
+    """Each item is one phrase (commas in it don't split it), normalised and deduped."""
     out: list[str] = []
-    for part in text.split(","):
-        phrase = " ".join(tokens(part))
+    for item in items:
+        phrase = " ".join(tokens(item))
         if phrase and phrase not in out:
             out.append(phrase)
     return out
