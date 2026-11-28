@@ -179,6 +179,9 @@ def parse_job(body: dict[str, Any]) -> Job:
         copy_model = None  # an empty model box means the backend's default
     if copy_model is not None and (not isinstance(copy_model, str) or not COPY_MODEL_NAME.fullmatch(copy_model)):
         raise BadRequest("copy_model must be a model name like llama3.2 or qwen2.5:7b")
+    use_cache = body.get("cache", True)
+    if not isinstance(use_cache, bool):
+        raise BadRequest("cache must be true or false")
     model = body.get("model", "small")
     if not isinstance(model, str) or not MODEL_NAME.fullmatch(model):
         raise BadRequest("model must be a whisper model name like small or large-v3")
@@ -201,6 +204,7 @@ def parse_job(body: dict[str, Any]) -> Job:
         pick=pick,
         copy=copy,
         copy_model=copy_model,
+        cache=use_cache,
     )
 
 

@@ -422,3 +422,22 @@ def test_rerender_reads_the_range_after_waiting(tmp_path: Path, monkeypatch: pyt
     t.join()
     assert notes == ["waiting for another clipwright call to finish"]
     assert calls == [(30.0, 50.0)]
+
+
+def test_make_clips_passes_cache_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    video = tmp_path / "talk.mp4"
+    video.write_bytes(b"stand-in")
+    jobs: list[pipeline.Job] = []
+    fake_run = _fake_run(tmp_path)
+    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None: jobs.append(job) or fake_run(job))
+    make_clips(str(video))
+    make_clips(str(video), cache=False)
+    assert [j.cache for j in jobs] == [True, False]
+
+
+def test_sdk_tool_takes_cache():
+    pytest.importorskip("mcp")
+    from clipwright.mcp_server import build_server
+
+    tools = {t.name: t for t in asyncio.run(build_server().list_tools())}
+    assert tools["make_clips"].input_schema["properties"]["cache"]["default"] is True

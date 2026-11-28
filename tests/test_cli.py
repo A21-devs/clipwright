@@ -45,3 +45,13 @@ def test_platform_max_over_limit(tmp_path: Path, capsys):
     video.write_bytes(b"not really a video")
     assert main([str(video), "--platform", "shorts", "--max", "90"]) == 2
     assert "at most 60s" in capsys.readouterr().err
+
+
+def test_no_cache_flag_reaches_the_job(tmp_path: Path):
+    from clipwright.cli import build_parser, check_job_args, job_from_args
+
+    video = tmp_path / "v.mp4"
+    for argv, expected in ([[str(video)], True], [[str(video), "--no-cache"], False]):
+        args = build_parser().parse_args(argv)
+        assert check_job_args(args) is None
+        assert job_from_args(args, video, None, None).cache is expected

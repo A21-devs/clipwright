@@ -120,6 +120,12 @@ Anything [yt-dlp](https://github.com/yt-dlp/yt-dlp) can download works (YouTube,
 
 If there's a `talk.srt` next to `talk.mp4` it's used instead of Whisper, which skips the slowest step. Or point at one with `--srt path/to/file.srt`. SRT only has timings per line, so each line's time is spread over its words by length for the word highlight.
 
+## Re-runs
+
+The slow part of a run is the analysis: decoding the audio, finding scene cuts and transcribing. It's saved next to the video as 	alk.mp4.clipwright.json, so running again with a different -n, --layout, --platform or caption style skips straight to picking and rendering. A transcript is kept per Whisper model and language, so trying --model medium later doesn't throw away the small one.
+
+The file is tied to the video's size and modification time: re-export or trim the video and it's analyzed again. --no-cache ignores the file and doesn't write one (also "cache": false for serve and the MCP make_clips tool). Deleting it is always safe. If the video's folder is read-only the run still works, it just analyzes every time.
+
 ## Let an AI help pick the clips (optional)
 
 ```bash
