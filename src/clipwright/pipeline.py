@@ -63,7 +63,8 @@ class Job:
     copy_model: str | None = None
     # let an AI rate a shortlist of moments by their transcript (aipick.py): a copywriting.BACKENDS name
     pick: str | None = None
-    # reuse the loudness curve and scene cuts saved next to the video (cache.py) and save new ones
+    # reuse the loudness curve, scene cuts and whisper transcript saved next to the video (cache.py)
+    # and save new ones
     cache: bool = True
 
 
@@ -127,7 +128,14 @@ def analyze(info: MediaInfo, job: Job, log: Log,
             log(f"warning: the subtitles run to {words[-1].end:.0f}s but the video is {info.duration:.0f}s long, "
                 "they may be for a different version of it")
     elif job.captions and sound:
-        if transcribe.available():
+        cached_words = store.get_words(job.whisper_model, job.language) if store else None
+        if cached_words is not None:
+            # also used when faster-whisper isn't installed here (a copied cache, the Docker image)
+            log(f"transcript from the analysis cache (whisper {job.whisper_model}, {len(cached_words)} words)")
+            progress("transcribe", 0.0)
+            words = cached_words
+            progress("transcribe", 1.0)
+        elif transcribe.available():
             if pcm is None:  # the loudness came from the cache, whisper still needs the samples
                 log("reading audio for whisper")
                 pcm = audio.decode_pcm(info.path)
@@ -135,6 +143,10 @@ def analyze(info: MediaInfo, job: Job, log: Log,
             progress("transcribe", 0.0)
             words = transcribe.transcribe(pcm, job.whisper_model, language=job.language, log=log,
                                           on_progress=lambda f: progress("transcribe", f))
+            if store:
+                # an empty transcript is kept too, a video with no speech shouldn't be transcribed every run
+                store.put_words(job.whisper_model, job.language, words)
+                _save_cache(store, log)
             progress("transcribe", 1.0)
         else:
             log("faster-whisper not installed, skipping captions (pip install clipwright[transcribe])")
@@ -152,7 +164,10 @@ def analyze(info: MediaInfo, job: Job, log: Log,
 
 
 def _save_cache(store: cache.AnalysisCache | None, log: Log) -> None:
-    if store is not None and not store.save():
+    """Saves what changed. Warns once if the cache can't be written and doesn't retry after that."""
+    if store is None or store.unwritable:
+        return
+    if not store.save():
         log(f"couldn't write {store.path.name}, the next run will analyze this video again")
 
 

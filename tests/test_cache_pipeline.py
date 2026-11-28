@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from clipwright import audio, pipeline, scenes, transcribe
+from clipwright import cache as cache_module
 from clipwright.cache import AnalysisCache, cache_path
 from clipwright.probe import MediaInfo
 
@@ -128,3 +129,97 @@ def test_edited_video_is_analyzed_again(video: Path, fakes: Counts):
     video.write_bytes(b"re-exported, different size now")
     analyze(video)
     assert (fakes.decodes, fakes.scene_runs) == (2, 2)
+
+
+class Whisper:
+    def __init__(self, words: list[transcribe.Word]) -> None:
+        self.words = words
+        self.calls: list[tuple[str, str | None]] = []
+
+    def __call__(self, _pcm: np.ndarray, model: str, language: str | None = None,
+                 **_k: object) -> list[transcribe.Word]:
+        self.calls.append((model, language))
+        return list(self.words)
+
+
+@pytest.fixture
+def whisper(monkeypatch: pytest.MonkeyPatch) -> Whisper:
+    fake = Whisper([transcribe.Word(21.0, 21.4, "no"), transcribe.Word(21.4, 21.9, "way.")])
+    monkeypatch.setattr(transcribe, "available", lambda: True)
+    monkeypatch.setattr(transcribe, "transcribe", fake)
+    return fake
+
+
+def captioned(video: Path, **job: Any) -> tuple[pipeline.segment.Signals, list[transcribe.Word]]:
+    return pipeline.analyze(info_for(video), pipeline.Job(source=video, **job), log=lambda _m: None)
+
+
+def test_second_captioned_run_skips_decode_and_whisper(video: Path, fakes: Counts, whisper: Whisper):
+    sig1, words1 = captioned(video)
+    sig2, words2 = captioned(video)
+    assert whisper.calls == [("small", None)]
+    assert fakes.decodes == 1
+    assert words2 == words1
+    assert sig2.boundaries == sig1.boundaries and sig2.speech is not None
+
+
+def test_transcripts_are_kept_per_model_and_language(video: Path, fakes: Counts, whisper: Whisper):
+    captioned(video)
+    captioned(video, whisper_model="tiny")
+    captioned(video, language="en")
+    captioned(video, whisper_model="tiny")
+    assert whisper.calls == [("small", None), ("tiny", None), ("small", "en")]
+
+
+def test_no_speech_is_cached_too(video: Path, fakes: Counts, whisper: Whisper):
+    whisper.words = []
+    for _ in range(2):
+        _sig, words = captioned(video)
+        assert words == []
+    assert len(whisper.calls) == 1
+
+
+def test_cached_transcript_works_without_faster_whisper(video: Path, fakes: Counts, whisper: Whisper,
+                                                         monkeypatch: pytest.MonkeyPatch):
+    _sig, words = captioned(video)
+    monkeypatch.setattr(transcribe, "available", lambda: False)
+    assert captioned(video)[1] == words
+
+
+def test_failed_transcription_keeps_audio_and_cuts(video: Path, fakes: Counts, monkeypatch: pytest.MonkeyPatch):
+    def crash(*_a: object, **_k: object) -> list[transcribe.Word]:
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(transcribe, "available", lambda: True)
+    monkeypatch.setattr(transcribe, "transcribe", crash)
+    with pytest.raises(RuntimeError):
+        captioned(video)
+    saved = AnalysisCache(video)
+    assert saved.get_audio(0.5) is not None and saved.get_cuts(0.35, 5) == [12.0, 31.5]
+    assert saved.get_words("small", None) is None
+
+
+def test_progress_still_reports_transcribe_on_a_hit(video: Path, fakes: Counts, whisper: Whisper):
+    captioned(video)
+    events: list[tuple[str, float]] = []
+    pipeline.analyze(info_for(video), pipeline.Job(source=video), log=lambda _m: None,
+                     progress=lambda s, f: events.append((s, f)))
+    assert ("transcribe", 0.0) in events and ("transcribe", 1.0) in events
+
+
+def test_unwritable_cache_warns_once_and_stops_trying(video: Path, fakes: Counts, whisper: Whisper,
+                                                      monkeypatch: pytest.MonkeyPatch):
+    attempts: list[str] = []
+
+    def refuse(src: object, _dst: object) -> None:
+        attempts.append(str(src))
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(cache_module.os, "replace", refuse)
+    logs: list[str] = []
+    _sig, words = pipeline.analyze(info_for(video), pipeline.Job(source=video), log=logs.append)
+    assert words  # the run itself carries on
+    assert len(attempts) == 1
+    assert sum("couldn't write" in m for m in logs) == 1
+    assert not cache_path(video).exists()
+    assert not list(video.parent.glob("*.tmp"))
