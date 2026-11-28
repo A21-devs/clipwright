@@ -14,7 +14,20 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from . import aipick, audio, copywriting, jumpcut, platforms, scenes, segment, speaker, subtitles, thumbnail, transcribe
+from . import (
+    aipick,
+    audio,
+    cache,
+    copywriting,
+    jumpcut,
+    platforms,
+    scenes,
+    segment,
+    speaker,
+    subtitles,
+    thumbnail,
+    transcribe,
+)
 from .captions import STYLES, build_ass, build_srt, hook_text
 from .probe import MediaInfo, probe
 from .render import LAYOUTS, Layout, RenderOptions, frame_size, render
@@ -50,6 +63,8 @@ class Job:
     copy_model: str | None = None
     # let an AI rate a shortlist of moments by their transcript (aipick.py): a copywriting.BACKENDS name
     pick: str | None = None
+    # reuse the loudness curve and scene cuts saved next to the video (cache.py) and save new ones
+    cache: bool = True
 
 
 def _no_progress(_stage: str, _fraction: float) -> None:
@@ -59,14 +74,25 @@ def _no_progress(_stage: str, _fraction: float) -> None:
 def analyze(info: MediaInfo, job: Job, log: Log,
             progress: Progress = _no_progress) -> tuple[segment.Signals, list[transcribe.Word]]:
     t = time.perf_counter()
+    store = cache.AnalysisCache(info.path) if job.cache else None
     pcm = None
+    sound = False  # an audio track that isn't pure silence
     progress("audio", 0.0)
     if info.has_audio:
-        log("reading audio")
-        pcm = audio.decode_pcm(info.path)
-        db = audio.loudness_curve(pcm, hop=job.hop)
+        saved = store.get_audio(job.hop) if store else None
+        if saved is not None:
+            log("reading audio (loudness from the analysis cache)")
+            db, silent = np.asarray(saved[0], dtype=np.float64), saved[1]
+        else:
+            log("reading audio")
+            pcm = audio.decode_pcm(info.path)
+            db = audio.loudness_curve(pcm, hop=job.hop)
+            silent = bool(len(db)) and float(np.max(db)) <= audio.SILENCE_DB + 1.0
+            if store:
+                store.put_audio(job.hop, db.tolist(), silent)
         quiet = audio.silences(db, job.hop)
-        if len(db) and float(np.max(db)) <= audio.SILENCE_DB + 1.0:
+        sound = not silent
+        if silent:
             # Roblox's recorder (and muted OBS tracks) write an audio stream of pure silence.
             # Treat it as no audio, otherwise every window ties and it just picks the start.
             log("audio track is silent, picking clips from scene changes only")
@@ -77,10 +103,19 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         db = np.zeros(int(info.duration / job.hop))
         quiet = []
     progress("audio", 1.0)
-    log("finding scene cuts")
     progress("scenes", 0.0)
-    cuts = scenes.detect_cuts(info.path, info.video_stream)
+    cached_cuts = store.get_cuts(scenes.THRESHOLD, scenes.FPS) if store else None
+    if cached_cuts is not None:
+        log("scene cuts from the analysis cache")
+        cuts = cached_cuts
+    else:
+        log("finding scene cuts")
+        cuts = scenes.detect_cuts(info.path, info.video_stream)
+        if store:
+            store.put_cuts(scenes.THRESHOLD, scenes.FPS, cuts)
     progress("scenes", 1.0)
+    # saved before whisper, so a crash or Ctrl+C while transcribing doesn't lose the slow decode
+    _save_cache(store, log)
 
     words: list[transcribe.Word] = []
     if job.captions and job.srt is not None:
@@ -91,8 +126,11 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         elif words[-1].end > info.duration + 5:
             log(f"warning: the subtitles run to {words[-1].end:.0f}s but the video is {info.duration:.0f}s long, "
                 "they may be for a different version of it")
-    elif job.captions and pcm is not None:
+    elif job.captions and sound:
         if transcribe.available():
+            if pcm is None:  # the loudness came from the cache, whisper still needs the samples
+                log("reading audio for whisper")
+                pcm = audio.decode_pcm(info.path)
             log(f"transcribing (whisper {job.whisper_model})")
             progress("transcribe", 0.0)
             words = transcribe.transcribe(pcm, job.whisper_model, language=job.language, log=log,
@@ -111,6 +149,11 @@ def analyze(info: MediaInfo, job: Job, log: Log,
     )
     log(f"analysis done in {time.perf_counter() - t:.1f}s ({len(cuts)} cuts, {len(words)} words)")
     return sig, words
+
+
+def _save_cache(store: cache.AnalysisCache | None, log: Log) -> None:
+    if store is not None and not store.save():
+        log(f"couldn't write {store.path.name}, the next run will analyze this video again")
 
 
 def remove_stale_clips(out_dir: Path, stem: str, keep: int) -> int:
