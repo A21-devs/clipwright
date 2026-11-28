@@ -84,11 +84,18 @@ def test_other_hop_decodes_again_but_keeps_the_cuts(video: Path, fakes: Counts):
 
 
 def test_silent_track_is_remembered(video: Path, monkeypatch: pytest.MonkeyPatch, fakes: Counts):
-    monkeypatch.setattr(audio, "decode_pcm", lambda *_a, **_k: np.zeros(60 * audio.SAMPLE_RATE, dtype=np.float32))
+    decodes: list[int] = []
+
+    def silence(*_a: object, **_k: object) -> np.ndarray:
+        decodes.append(1)
+        return np.zeros(60 * audio.SAMPLE_RATE, dtype=np.float32)
+
+    monkeypatch.setattr(audio, "decode_pcm", silence)
     logs: list[str] = []
     for _ in range(2):
         sig, _ = pipeline.analyze(info_for(video), pipeline.Job(source=video, captions=False), log=logs.append)
         assert not sig.loudness.any() and sig.boundaries == ()
+    assert len(decodes) == 1
     assert sum("silent" in m for m in logs) == 2
     assert AnalysisCache(video).get_audio(0.5) is not None
 
