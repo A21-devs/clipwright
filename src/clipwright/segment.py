@@ -6,6 +6,7 @@ Signals, all on a timeline of `hop` seconds:
 - loudness: z-scored dB, how loud this moment is compared to the rest of the video
 - speech: words per second from the transcript (0 if no transcript)
 - cuts: scene cut timestamps
+- keywords: when and which --keywords phrases were said
 
 A window's score rewards sustained energy, a strong peak (something happens), talking,
 and a good first few seconds (the hook). Clips are then snapped to quiet moments or
@@ -42,6 +43,8 @@ class Signals:
     speech: FloatArray | None = None  # words/sec per hop
     cuts: tuple[float, ...] = ()
     boundaries: tuple[float, ...] = ()  # good cut points: silence midpoints, sentence ends
+    # --keywords hits: (time the phrase starts, phrase), see keywords.find
+    keywords: tuple[tuple[float, str], ...] = ()
 
     @property
     def duration(self) -> float:
@@ -51,6 +54,7 @@ class Signals:
         # the scoring uses bisect on these, so they have to be sorted
         object.__setattr__(self, "cuts", tuple(sorted(self.cuts)))
         object.__setattr__(self, "boundaries", tuple(sorted(self.boundaries)))
+        object.__setattr__(self, "keywords", tuple(sorted(self.keywords)))
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,15 @@ class Options:
     min_gap: float = 5.0          # seconds between picked clips
     hook_len: float = 3.0
     snap: float = 2.5             # how far a boundary may move a start/end
+
+
+# Each --keywords hit inside a window adds this much, for at most KEYWORD_CAP hits. A 20s stretch
+# two standard deviations louder than the rest of the video scores about 4 and steady talking adds
+# up to 1.5, so two hits outrank that loud stretch with no keyword, while a single hit only wins
+# over quieter moments.
+KEYWORD_WEIGHT = 2.5
+KEYWORD_CAP = 3
+KEYWORD_TAIL = 1.0  # seconds at the end of a window where a hit doesn't count
 
 
 def _window_score(sig: Signals, a: int, b: int, hook: int) -> tuple[float, list[str]]:
@@ -89,6 +102,13 @@ def _window_score(sig: Signals, a: int, b: int, hook: int) -> tuple[float, list[
         score += 0.3 * min(per_min, 6) / 6 - (0.5 if per_min > 20 else 0)
         if 2 <= per_min <= 20:
             reasons.append("scene changes")
+    if sig.keywords:
+        # a phrase in the last second would be cut off mid-word, or right after it's said
+        hits = sig.keywords[bisect_left(sig.keywords, (t0, "")):bisect_left(sig.keywords, (t1 - KEYWORD_TAIL, ""))]
+        if hits:
+            score += KEYWORD_WEIGHT * min(len(hits), KEYWORD_CAP)
+            said = list(dict.fromkeys(p for _, p in hits))
+            reasons.append("said " + ", ".join(f'"{p}"' for p in said))
     return score, reasons
 
 
