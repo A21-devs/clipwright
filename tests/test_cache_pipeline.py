@@ -1,0 +1,123 @@
+"""analyze() reusing the loudness curve and scene cuts saved next to the video."""
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from clipwright import audio, pipeline, scenes, transcribe
+from clipwright.cache import AnalysisCache, cache_path
+from clipwright.probe import MediaInfo
+
+
+def info_for(path: Path, has_audio: bool = True) -> MediaInfo:
+    return MediaInfo(path=path, duration=60.0, width=1920, height=1080, fps=30.0, has_audio=has_audio,
+                     video_stream=0)
+
+
+class Counts:
+    def __init__(self) -> None:
+        self.decodes = 0
+        self.scene_runs = 0
+
+
+@pytest.fixture
+def fakes(monkeypatch: pytest.MonkeyPatch) -> Counts:
+    counts = Counts()
+
+    def decode(_path: Path, *_a: object, **_k: object) -> np.ndarray:
+        counts.decodes += 1
+        t = np.arange(60 * audio.SAMPLE_RATE) / audio.SAMPLE_RATE
+        # quiet tone with a loud stretch in the middle, so the curve isn't flat
+        return (np.where((t > 20) & (t < 30), 0.8, 0.02) * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+    def cuts(_path: Path, _stream: int = 0, *_a: object, **_k: object) -> list[float]:
+        counts.scene_runs += 1
+        return [12.0, 31.5]
+
+    monkeypatch.setattr(audio, "decode_pcm", decode)
+    monkeypatch.setattr(scenes, "detect_cuts", cuts)
+    return counts
+
+
+@pytest.fixture
+def video(tmp_path: Path) -> Path:
+    v = tmp_path / "game.mp4"
+    v.write_bytes(b"stand-in, the decoders are faked")
+    return v
+
+
+def analyze(video: Path, **job: Any) -> pipeline.segment.Signals:
+    sig, _words = pipeline.analyze(info_for(video), pipeline.Job(source=video, captions=False, **job),
+                                   log=lambda _m: None)
+    return sig
+
+
+def test_second_run_reuses_loudness_and_cuts(video: Path, fakes: Counts):
+    first = analyze(video)
+    assert cache_path(video).exists()
+    assert (fakes.decodes, fakes.scene_runs) == (1, 1)
+
+    second = analyze(video)
+    assert (fakes.decodes, fakes.scene_runs) == (1, 1)
+    assert second.cuts == first.cuts == (12.0, 31.5)
+    # the cache rounds dB to 2 places, the z-scores barely move
+    assert np.allclose(second.loudness, first.loudness, atol=1e-3)
+    assert second.boundaries == first.boundaries
+
+
+def test_cache_off_neither_reads_nor_writes(video: Path, fakes: Counts):
+    analyze(video)
+    analyze(video, cache=False)
+    assert (fakes.decodes, fakes.scene_runs) == (2, 2)
+    cache_path(video).unlink()
+    analyze(video, cache=False)
+    assert not cache_path(video).exists()
+
+
+def test_other_hop_decodes_again_but_keeps_the_cuts(video: Path, fakes: Counts):
+    analyze(video)
+    sig = analyze(video, hop=0.25)
+    assert (fakes.decodes, fakes.scene_runs) == (2, 1)
+    assert len(sig.loudness) == 240
+
+
+def test_silent_track_is_remembered(video: Path, monkeypatch: pytest.MonkeyPatch, fakes: Counts):
+    monkeypatch.setattr(audio, "decode_pcm", lambda *_a, **_k: np.zeros(60 * audio.SAMPLE_RATE, dtype=np.float32))
+    logs: list[str] = []
+    for _ in range(2):
+        sig, _ = pipeline.analyze(info_for(video), pipeline.Job(source=video, captions=False), log=logs.append)
+        assert not sig.loudness.any() and sig.boundaries == ()
+    assert sum("silent" in m for m in logs) == 2
+    assert AnalysisCache(video).get_audio(0.5) is not None
+
+
+def test_whisper_still_gets_samples_when_loudness_is_cached(video: Path, fakes: Counts,
+                                                             monkeypatch: pytest.MonkeyPatch):
+    analyze(video)  # no captions: caches loudness only
+    heard: list[int] = []
+
+    def fake_transcribe(pcm: np.ndarray, *_a: object, **_k: object) -> list[transcribe.Word]:
+        heard.append(len(pcm))
+        return [transcribe.Word(21.0, 21.4, "hello.")]
+
+    monkeypatch.setattr(transcribe, "available", lambda: True)
+    monkeypatch.setattr(transcribe, "transcribe", fake_transcribe)
+    _sig, words = pipeline.analyze(info_for(video), pipeline.Job(source=video), log=lambda _m: None)
+    assert heard == [60 * audio.SAMPLE_RATE] and words
+    assert fakes.decodes == 2
+
+
+def test_unwritable_cache_is_only_a_log_line(video: Path, fakes: Counts, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(AnalysisCache, "save", lambda _self: False)
+    logs: list[str] = []
+    pipeline.analyze(info_for(video), pipeline.Job(source=video, captions=False), log=logs.append)
+    assert any("couldn't write game.mp4.clipwright.json" in m for m in logs)
+
+
+def test_edited_video_is_analyzed_again(video: Path, fakes: Counts):
+    analyze(video)
+    video.write_bytes(b"re-exported, different size now")
+    analyze(video)
+    assert (fakes.decodes, fakes.scene_runs) == (2, 2)
