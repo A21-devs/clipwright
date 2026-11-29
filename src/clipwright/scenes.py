@@ -40,14 +40,18 @@ def detect_cuts(path: Path, video_stream: int = 0, threshold: float = THRESHOLD,
                 duration: float = 0.0, on_progress: ffprogress.Fraction | None = None) -> list[float]:
     """Times of scene cuts. With `duration` (the video's length) and `on_progress`, reports the
     fraction of the video scanned while ffmpeg runs, which is minutes on a long VOD."""
-    # Every frame goes through and gets its score printed, the threshold is applied here.
-    # `select='gt(scene,T)'` would be the same cuts, but it drops the other frames and ffmpeg's
-    # progress follows the output, so the bar would only move at a cut (never, without any).
-    vf = f"fps={fps},scale=192:-2,select='gte(scene,0)',metadata=mode=print:key=lavfi.scene_score"
+    # Every frame goes through (select only computes the score) and the metadata filter prints
+    # the ones over the threshold. `select='gt(scene,T)'` would be the same cuts, but it drops
+    # the other frames and ffmpeg's progress follows the output, so the bar would only move at a
+    # cut (never, without any).
+    vf = (f"fps={fps},scale=192:-2,select='gte(scene,0)',"
+          f"metadata=mode=print:key=lavfi.scene_score:value={threshold}:function=greater")
     proc = ffprogress.run(
         [require("ffmpeg"), "-hide_banner", "-nostats", "-i", str(path), "-map", f"0:{video_stream}",
          "-an", "-vf", vf, "-f", "null", "-"],
         duration, on_progress if duration > 0 else None,
+        # ffmpeg's own log lines are dropped, the stream info alone is a few KB per run
+        keep=lambda line: "Parsed_metadata" in line,
     )
     if proc.returncode != 0:
         tail = "\n".join(proc.stderr.strip().splitlines()[-5:])
