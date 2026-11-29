@@ -130,3 +130,21 @@ def test_a_failed_download_prints_its_error_on_a_clean_line(monkeypatch: pytest.
     assert cli.main(["https://example.com/v", "--no-captions", "--downloads", str(tmp_path)]) == 4
     # the bar was drawn, then blanked, then the error went on a line of its own
     assert err.getvalue().split("\r")[-1] == "error: HTTP Error 403: Forbidden\n"
+
+
+def test_a_failed_last_video_in_a_folder_leaves_no_bar_behind(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    class Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    err = Tty()
+    monkeypatch.setattr(sys, "stderr", err)
+
+    def fail(_job, log=print, progress=None):
+        progress("render", 0.4)
+        raise RuntimeError("ffmpeg failed for a_clip01.mp4")
+
+    monkeypatch.setattr(cli, "run", fail)
+    assert cli.main([str(tmp_path), "--no-captions", "--json"]) == 1
+    assert err.getvalue().endswith("0 done, 0 skipped, 1 failed\n")

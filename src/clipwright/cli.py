@@ -100,7 +100,7 @@ def _no_progress(_stage: str, _fraction: float) -> None:
 def _error(msg: str, bar: progressbar.Bar | None) -> None:
     """Prints an error on its own line, taking the progress bar off first if it's drawn."""
     if bar is not None:
-        bar.clear()
+        bar.finish()
     print(f"error: {msg}", file=sys.stderr)
 
 
@@ -274,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     finally:
         if bar is not None:
-            bar.clear()  # a traceback shouldn't land after half a bar either
+            bar.finish()  # a traceback shouldn't land after half a bar either
     if args.json:
         print(manifest.read_text(encoding="utf-8"))
     else:
@@ -318,6 +318,8 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progre
             _error(str(e), bar)
             return 3
         except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as e:
+            if bar is not None:
+                bar.finish()  # its bar would otherwise come back under every later log line
             failed += 1
             log(f"failed: {video.name}: {str(e).splitlines()[0] if str(e) else type(e).__name__}\n")
             continue

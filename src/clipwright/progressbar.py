@@ -90,6 +90,12 @@ class Bar:
             self.stream.flush()
             self.shown = ""
 
+    def finish(self) -> None:
+        """Takes the bar down until the next progress report, so log lines after a failed run
+        don't draw the dead run's bar under them again."""
+        self.clear()
+        self.stage = None
+
     def wrap_log(self, log: Callable[[str], None]) -> Callable[[str], None]:
         """`log` with the bar taken off the line first and put back after."""
         def wrapped(msg: str) -> None:
