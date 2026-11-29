@@ -102,3 +102,32 @@ def test_run_keeps_only_the_wanted_lines_but_the_tail_on_failure():
     proc = ffprogress.run(bad, 1.0, lambda _f: None, keep=lambda _line: False)
     assert proc.returncode != 0
     assert "does-not-exist.mp4" in proc.stderr  # from the tail
+
+
+def test_clip_share_spreads_each_clip_over_its_part_of_render():
+    from clipwright.pipeline import _clip_share
+
+    seen: list[tuple[str, float]] = []
+    second_of_four = _clip_share(lambda s, f: seen.append((s, f)), 1, 4)
+    for f in (0.0, 0.5, 1.0):
+        second_of_four(f)
+    assert seen == [("render", 0.25), ("render", 0.375), ("render", 0.5)]
+
+
+@needs_ffmpeg
+def test_render_reports_progress_against_the_kept_length(tmp_path: Path):
+    from conftest import make_video
+
+    from clipwright.probe import probe
+    from clipwright.render import RenderOptions, render
+
+    src = tmp_path / "src.mp4"
+    make_video(src, duration=20)
+    info = probe(src)
+    seen: list[float] = []
+    # 12s of range but only 6s kept (clip-relative ranges): the fraction is measured against 6s
+    render(info, 2.0, 14.0, tmp_path / "out.mp4", RenderOptions(encoder="libx264"), workdir=tmp_path,
+           keep=[(0.0, 3.0), (9.0, 12.0)], on_progress=seen.append)
+    assert seen and seen == sorted(seen)
+    assert seen[-1] > 0.95
+    assert abs(probe(tmp_path / "out.mp4").duration - 6.0) < 0.2

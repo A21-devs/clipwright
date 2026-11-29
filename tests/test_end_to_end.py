@@ -30,6 +30,8 @@ def test_pipeline_finds_the_loud_part_and_renders_vertical(tmp_path: Path):
         fractions = [f for s, f in events if s == stage]
         assert fractions == sorted(fractions) and fractions[-1] == 1.0
     assert events[-1] == ("done", 1.0)
+    # the encode reports while ffmpeg runs, not just 0 and 1 (scene detection on 90s is too fast to show it)
+    assert any(0 < f < 1 for s, f in events if s == "render")
 
     clip = manifest["clips"][0]
     assert clip["start"] <= 45 and clip["end"] >= 50
