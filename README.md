@@ -169,6 +169,8 @@ Give it a folder instead of a file and it clips every video directly inside it, 
 
 `--json` prints the finished `manifest.json` on stdout (for a folder: which videos were done, skipped or failed) and moves the progress log to stderr, so `clipwright talk.mp4 --json | jq .clips` works.
 
+In a terminal there's also a one-line progress bar on stderr with an estimate of the time left in the current step (scene detection, whisper, the encode). It's only drawn when stderr is a terminal, so logs, pipes and agents never see it; `--no-progress` turns it off.
+
 ## Watch a recordings folder
 
 ```
