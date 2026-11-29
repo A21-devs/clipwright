@@ -1,4 +1,4 @@
-﻿"""Renders one clip to an MP4 with ffmpeg (1080x1920 by default, or square / 4:5 / landscape)."""
+"""Renders one clip to an MP4 with ffmpeg (1080x1920 by default, or square / 4:5 / landscape)."""
 
 from __future__ import annotations
 

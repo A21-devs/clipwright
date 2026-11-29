@@ -1,4 +1,4 @@
-﻿"""Long video in, folder of shorts + manifest.json out."""
+"""Long video in, folder of shorts + manifest.json out."""
 
 from __future__ import annotations
 

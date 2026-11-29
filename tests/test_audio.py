@@ -1,4 +1,4 @@
-﻿import numpy as np
+import numpy as np
 
 from clipwright.audio import SILENCE_DB, loudness_curve, quiet_threshold, silences, zscore
 

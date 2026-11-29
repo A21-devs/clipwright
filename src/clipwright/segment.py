@@ -1,4 +1,4 @@
-﻿"""Picks the best clip windows from per-second signals.
+"""Picks the best clip windows from per-second signals.
 
 Everything here is pure (numbers in, numbers out) so it's easy to test.
 

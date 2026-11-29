@@ -1,4 +1,4 @@
-﻿"""Thin wrappers around ffprobe / ffmpeg."""
+"""Thin wrappers around ffprobe / ffmpeg."""
 
 from __future__ import annotations
 
