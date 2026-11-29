@@ -22,7 +22,20 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+        # Chocolatey's ffmpeg package stopped resolving (NuGetResolverInputException on 9.1.0) and
+        # `choco install` still exits 0 with "installed 0/0 packages", so the tests ran without
+        # ffmpeg. The BtbN builds are on GitHub releases, and the step checks the binary runs.
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "ffmpeg"
+          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip" -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5
+          Expand-Archive $zip -DestinationPath $dir
+          $bin = Join-Path (Get-ChildItem $dir -Directory | Select-Object -First 1).FullName "bin"
+          $version = & (Join-Path $bin "ffmpeg.exe") -hide_banner -version
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg didn't run" }
+          $version[0]
+          if (-not (Test-Path (Join-Path $bin "ffprobe.exe"))) { throw "no ffprobe in $bin" }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - run: uv sync --locked --python 3.12
       - run: uv run ruff check src tests
       - run: uv run mypy
