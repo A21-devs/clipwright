@@ -115,7 +115,8 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         cuts = cached_cuts
     else:
         log("finding scene cuts")
-        cuts = scenes.detect_cuts(info.path, info.video_stream)
+        cuts = scenes.detect_cuts(info.path, info.video_stream, duration=info.duration,
+                                    on_progress=lambda f: progress("scenes", f))
         if store:
             store.put_cuts(scenes.THRESHOLD, scenes.FPS, cuts)
     progress("scenes", 1.0)
