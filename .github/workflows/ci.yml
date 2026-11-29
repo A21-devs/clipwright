@@ -28,7 +28,17 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "ffmpeg"
           $zip = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip" -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5
+          $name = "ffmpeg-n9.1-latest-win64-gpl-9.1.zip"
+          $base = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
+          Invoke-WebRequest -Uri "$base/$name" -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5
+          # the release is rebuilt daily; checksums.sha256 is published with it
+          $sums = (Invoke-WebRequest -Uri "$base/checksums.sha256" -MaximumRetryCount 3 -RetryIntervalSec 5).Content
+          if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
+          $line = $sums -split "`n" | Where-Object { $_.Trim().EndsWith(" $name") } | Select-Object -First 1
+          if (-not $line) { throw "$name is not in checksums.sha256" }
+          $want = ($line.Trim() -split "\s+")[0]
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($got -ne $want) { throw "checksum mismatch for ${name}: got $got, expected $want" }
           Expand-Archive $zip -DestinationPath $dir
           $bin = Join-Path (Get-ChildItem $dir -Directory | Select-Object -First 1).FullName "bin"
           $version = & (Join-Path $bin "ffmpeg.exe") -hide_banner -version
