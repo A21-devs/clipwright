@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import follow, jumpcut, motion, speaker
+from . import ffprogress, follow, jumpcut, motion, speaker
 from .probe import MediaInfo, require
 
 Layout = Literal["crop", "blur", "fit", "follow", "speaker"]
@@ -274,9 +274,10 @@ def render_cover(info: MediaInfo, at: float, out: Path, opts: RenderOptions, cro
 
 def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOptions,
            subtitle_file: str | None = None, workdir: Path | None = None,
-           keep: jumpcut.Ranges | None = None) -> str | None:
+           keep: jumpcut.Ranges | None = None, on_progress: ffprogress.Fraction | None = None) -> str | None:
     """Renders [start, end] of the source to `out`. Returns the crop x expression the follow and
-    speaker layouts used (None for the others), so a cover can be cut with the same window."""
+    speaker layouts used (None for the others), so a cover can be cut with the same window.
+    on_progress gets the fraction of the clip encoded so far, while ffmpeg runs."""
     # libass paths on Windows need escaping (C\:/...), running in the subtitle's folder
     # with a bare file name avoids that. The name itself also goes into the filter graph,
     # where , ; ' [ ] and : mean something, so anything unusual gets a safe temp name.
@@ -295,7 +296,8 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
         crop_x = speaker_crop_x(info, start, end, keep, size)
     cmd = build_command(info, start, end, out.resolve(), opts, subtitle_file, gain, crop_x, keep)
     try:
-        proc = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, errors="replace")
+        length = jumpcut.kept_duration(keep) if keep else end - start
+        proc = ffprogress.run(cmd, length, on_progress, cwd=workdir)
     finally:
         if temp_sub:
             temp_sub.unlink(missing_ok=True)

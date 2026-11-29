@@ -215,11 +215,18 @@ class Rendered(NamedTuple):
     length: float           # seconds, shorter than end - start with jump cuts
 
 
+def _clip_share(progress: Progress, done: int, total: int) -> Callable[[float], None]:
+    """Clip number done+1's encode fraction as "render" progress, moving from done/total to
+    (done+1)/total, instead of the stage jumping once per finished clip."""
+    return lambda f: progress("render", (done + f) / total)
+
+
 def _render_one(info: MediaInfo, words: list[transcribe.Word], start: float, end: float, out_dir: Path,
                 base: str, opts: RenderOptions, suffix: str = "", log: Log = print,
-                hook: str | None = None) -> Rendered:
+                hook: str | None = None, on_progress: Callable[[float], None] | None = None) -> Rendered:
     """Writes <base><suffix>.ass (if there are words or a hook title) and .srt (if any words are in
-    this clip), renders <base><suffix>.mp4 and renders its cover <base><suffix>.jpg."""
+    this clip), renders <base><suffix>.mp4 and renders its cover <base><suffix>.jpg. on_progress
+    gets the fraction of the encode done."""
     name = f"{base}{suffix}.mp4"
     keep = plan_cuts(info, start, end) if opts.jumpcut else None
     length = jumpcut.kept_duration(keep) if keep else end - start
@@ -238,7 +245,7 @@ def _render_one(info: MediaInfo, words: list[transcribe.Word], start: float, end
         if srt_text:  # a 0-byte .srt gets rejected on upload, no file is better
             srt = f"{base}{suffix}.srt"
             (out_dir / srt).write_text(srt_text, encoding="utf-8")
-    crop_x = render(info, start, end, out_dir / name, opts, sub, workdir=out_dir, keep=keep)
+    crop_x = render(info, start, end, out_dir / name, opts, sub, workdir=out_dir, keep=keep, on_progress=on_progress)
     cover = f"{base}{suffix}.jpg"
     thumb: str | None = cover
     try:
@@ -328,7 +335,7 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
         if job.render.hook:
             hook = str(post["title"]) if post else hook_text(words, clip.start, clip.end)
         r = _render_one(info, words, clip.start, clip.end, out_dir, f"{stem}_clip{i:02d}", job.render, log=log,
-                        hook=hook)
+                        hook=hook, on_progress=_clip_share(progress, i - 1, len(clips)))
         name = r.file
         # round once, so the log and the review page (which reads the manifest) show the same number
         length = round(r.length, 2)
