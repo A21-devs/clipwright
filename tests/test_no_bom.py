@@ -5,6 +5,8 @@ shows up as a stray character in sed/head output and on line 1 of diffs. Checks 
 ship or get edited by hand; generated and cache folders are skipped.
 """
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -16,13 +18,24 @@ SKIP = {".git", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", 
 BOM = b"\xef\xbb\xbf"
 
 
+def wanted(path: Path) -> bool:
+    return path.suffix in SUFFIXES or path.name in {"Dockerfile", ".gitattributes"}
+
+
 def text_files() -> list[Path]:
+    """The tracked text files (git ls-files, so ignored and untracked files like a local output/
+    folder don't count). Without git or a .git folder, e.g. an unpacked sdist, walks the tree."""
+    git = shutil.which("git")
+    if git and (ROOT / ".git").exists():
+        out = subprocess.run([git, "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+        tracked = (ROOT / name for name in out.decode("utf-8").split("\0") if name)
+        return [p for p in tracked if wanted(p) and p.is_file()]
     found = []
     for path in ROOT.rglob("*"):
         rel = path.relative_to(ROOT)
         if any(part in SKIP or part.endswith(".egg-info") for part in rel.parts):
             continue
-        if path.is_file() and (path.suffix in SUFFIXES or path.name in {"Dockerfile", ".gitattributes"}):
+        if path.is_file() and wanted(path):
             found.append(path)
     return found
 
