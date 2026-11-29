@@ -10,9 +10,9 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from . import __version__, copywriting, download, keywords, speaker
+from . import __version__, copywriting, download, keywords, progressbar, speaker
 from .captions import STYLES
-from .pipeline import Job, run
+from .pipeline import Job, Progress, run
 from .platforms import PLATFORMS, aspect_for, lengths
 from .probe import ToolMissing, require
 from .render import ASPECTS, LAYOUTS, RenderOptions
@@ -79,8 +79,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true",
                    help="print the finished manifest (or, for a folder, the list of runs) as JSON on stdout and "
                         "send the progress log to stderr, for scripts and agents")
+    p.add_argument("--no-progress", action="store_true",
+                   help="don't draw the progress bar (it's only drawn when stderr is a terminal anyway)")
     p.add_argument("--version", action="version", version=f"clipwright {__version__}")
     return p
+
+
+def progress_bar(args: argparse.Namespace) -> progressbar.Bar | None:
+    """The bar on stderr, or None when stderr isn't a terminal (a log file, a pipe, an agent
+    reading --json) or it was turned off."""
+    if args.no_progress or not sys.stderr.isatty():
+        return None
+    return progressbar.Bar(sys.stderr)
+
+
+def _no_progress(_stage: str, _fraction: float) -> None:
+    pass
+
+
+def _error(msg: str, bar: progressbar.Bar | None) -> None:
+    """Prints an error on its own line, taking the progress bar off first if it's drawn."""
+    if bar is not None:
+        bar.finish()
+    print(f"error: {msg}", file=sys.stderr)
 
 
 def check_job_args(args: argparse.Namespace) -> str | None:
@@ -214,9 +235,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     url = args.video if download.is_url(args.video) else None
     args.video = Path(args.video)
-    log = _stderr if args.json else print
+    bar = progress_bar(args)
+    log: Callable[[str], None] = _stderr if args.json else print
+    if bar is not None:
+        log = bar.wrap_log(log)
+    progress: Progress = bar.progress if bar is not None else _no_progress
     if url is None and args.video.is_dir():
-        return batch_main(args, log)
+        return batch_main(args, log, bar)
     if url is None and not args.video.is_file():
         print(f"error: {args.video} not found", file=sys.stderr)
         return 2
@@ -234,18 +259,22 @@ def main(argv: list[str] | None = None) -> int:
         # checked everything else first, so a typo in --max doesn't cost a 2 GB download
         try:
             args.video = download.download(url, args.downloads, log=log,
+                                           on_progress=lambda f: progress("download", f),
                                            subtitles=None if args.no_captions or srt else (args.language or "en"))
         except download.DownloadError as e:
-            print(f"error: {e}", file=sys.stderr)
+            _error(str(e), bar)
             return 4
     if srt is None and not args.no_captions:
         srt = sidecar(args.video)
     job = job_from_args(args, args.video, args.out, srt, url)
     try:
-        manifest = run(job, log=log)
+        manifest = run(job, log=log, progress=progress)
     except ToolMissing as e:
-        print(f"error: {e}", file=sys.stderr)
+        _error(str(e), bar)
         return 3
+    finally:
+        if bar is not None:
+            bar.finish()  # a traceback shouldn't land after half a bar either
     if args.json:
         print(manifest.read_text(encoding="utf-8"))
     else:
@@ -257,7 +286,7 @@ def _stderr(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def batch_main(args: argparse.Namespace, log: Callable[[str], None]) -> int:
+def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progressbar.Bar | None = None) -> int:
     """`clipwright FOLDER`: clip every video directly inside it, one after the other. Videos that
     already have clips are skipped (same check as `watch`), and one failure doesn't stop the rest."""
     from . import watch
@@ -283,11 +312,14 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None]) -> int:
         log(f"({n}/{len(videos)}) {video.name}")
         srt = None if args.no_captions else sidecar(video)
         try:
-            manifest = run(job_from_args(args, video, out_dir, srt), log=log)
+            manifest = run(job_from_args(args, video, out_dir, srt), log=log,
+                           progress=bar.progress if bar is not None else _no_progress)
         except ToolMissing as e:
-            print(f"error: {e}", file=sys.stderr)
+            _error(str(e), bar)
             return 3
         except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as e:
+            if bar is not None:
+                bar.finish()  # its bar would otherwise come back under every later log line
             failed += 1
             log(f"failed: {video.name}: {str(e).splitlines()[0] if str(e) else type(e).__name__}\n")
             continue
