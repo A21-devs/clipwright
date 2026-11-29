@@ -51,7 +51,7 @@ strict = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["faster_whisper.*", "yt_dlp.*", "mcp.*"]
+module = ["faster_whisper.*", "huggingface_hub.*", "yt_dlp.*", "mcp.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
