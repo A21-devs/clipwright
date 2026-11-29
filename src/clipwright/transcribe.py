@@ -79,6 +79,9 @@ def ensure_model(model_size: str, log: Callable[[str], None]) -> str:
         return model_size
     except Exception:  # noqa: BLE001 - huggingface_hub's "not in the cache" errors vary by version
         pass
+    if _offline():
+        raise RuntimeError(f"whisper {model_size} isn't downloaded yet and HF_HUB_OFFLINE is set, so it can't be "
+                           "fetched. Run once with internet access, or use a --model that's already downloaded.")
     mb = MODEL_MB.get(model_size)
     log(f"downloading whisper {model_size}" + (f" (about {mb} MB)" if mb else "") + ", only needed once")
     t = time.perf_counter()
@@ -87,14 +90,22 @@ def ensure_model(model_size: str, log: Callable[[str], None]) -> str:
     return path
 
 
+def _offline() -> bool:
+    try:
+        from huggingface_hub import constants
+    except ImportError:
+        return False
+    return bool(constants.HF_HUB_OFFLINE)
+
+
 def _run(audio: npt.NDArray[np.float32], model_size: str, device: str, language: str | None,
          on_progress: Fraction | None = None, log: Callable[[str], None] = print) -> list[Word]:
     from faster_whisper import WhisperModel
 
     log(f"loading whisper {model_size} on {'the GPU' if device == 'cuda' else 'the CPU'}")
-    t = time.perf_counter()
-    model = WhisperModel(ensure_model(model_size, log), device=device,
-                         compute_type="float16" if device == "cuda" else "int8")
+    path = ensure_model(model_size, log)
+    t = time.perf_counter()  # after a first-run download, so this is only the load
+    model = WhisperModel(path, device=device, compute_type="float16" if device == "cuda" else "int8")
     log(f"whisper ready in {time.perf_counter() - t:.1f}s")
     segments, _ = model.transcribe(audio, word_timestamps=True, vad_filter=True, language=language)
     words: list[Word] = []

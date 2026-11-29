@@ -83,3 +83,24 @@ def test_without_faster_whisper_utils_nothing_is_checked(monkeypatch: pytest.Mon
     monkeypatch.setitem(sys.modules, "faster_whisper", types.ModuleType("faster_whisper"))
     monkeypatch.setitem(sys.modules, "faster_whisper.utils", None)  # import fails
     assert transcribe.ensure_model("small", print) == "small"
+
+
+def test_offline_mode_says_so_instead_of_downloading(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    calls, _ = install(monkeypatch, cached=False, tmp_path=tmp_path)
+    monkeypatch.setattr(transcribe, "_offline", lambda: True)
+    logs: list[str] = []
+    with pytest.raises(RuntimeError, match="HF_HUB_OFFLINE is set"):
+        transcribe.ensure_model("small", logs.append)
+    assert calls == [("small", True)]  # never tried to download
+    assert logs == []
+
+
+def test_load_time_does_not_include_the_download(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    install(monkeypatch, cached=False, tmp_path=tmp_path)
+    clock = iter([0.0, 30.0, 30.0, 31.5])  # download start/end, load start/end
+
+    monkeypatch.setattr(transcribe.time, "perf_counter", lambda: next(clock))
+    logs: list[str] = []
+    transcribe.transcribe(SILENCE, "small", device="cpu", log=logs.append)
+    assert "downloaded whisper small in 30s" in logs
+    assert "whisper ready in 1.5s" in logs
