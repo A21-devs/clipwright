@@ -97,6 +97,13 @@ def _no_progress(_stage: str, _fraction: float) -> None:
     pass
 
 
+def _error(msg: str, bar: progressbar.Bar | None) -> None:
+    """Prints an error on its own line, taking the progress bar off first if it's drawn."""
+    if bar is not None:
+        bar.clear()
+    print(f"error: {msg}", file=sys.stderr)
+
+
 def check_job_args(args: argparse.Namespace) -> str | None:
     """Validates the shared job options (filling in min/max from --platform). Returns an error
     message, or None when they're fine."""
@@ -234,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         log = bar.wrap_log(log)
     progress: Progress = bar.progress if bar is not None else _no_progress
     if url is None and args.video.is_dir():
-        return batch_main(args, log, progress)
+        return batch_main(args, log, bar)
     if url is None and not args.video.is_file():
         print(f"error: {args.video} not found", file=sys.stderr)
         return 2
@@ -255,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
                                            on_progress=lambda f: progress("download", f),
                                            subtitles=None if args.no_captions or srt else (args.language or "en"))
         except download.DownloadError as e:
-            print(f"error: {e}", file=sys.stderr)
+            _error(str(e), bar)
             return 4
     if srt is None and not args.no_captions:
         srt = sidecar(args.video)
@@ -263,11 +270,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         manifest = run(job, log=log, progress=progress)
     except ToolMissing as e:
-        print(f"error: {e}", file=sys.stderr)
+        _error(str(e), bar)
         return 3
     finally:
         if bar is not None:
-            bar.clear()  # an error message shouldn't land after half a bar
+            bar.clear()  # a traceback shouldn't land after half a bar either
     if args.json:
         print(manifest.read_text(encoding="utf-8"))
     else:
@@ -279,7 +286,7 @@ def _stderr(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def batch_main(args: argparse.Namespace, log: Callable[[str], None], progress: Progress = _no_progress) -> int:
+def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progressbar.Bar | None = None) -> int:
     """`clipwright FOLDER`: clip every video directly inside it, one after the other. Videos that
     already have clips are skipped (same check as `watch`), and one failure doesn't stop the rest."""
     from . import watch
@@ -305,9 +312,10 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], progress: P
         log(f"({n}/{len(videos)}) {video.name}")
         srt = None if args.no_captions else sidecar(video)
         try:
-            manifest = run(job_from_args(args, video, out_dir, srt), log=log, progress=progress)
+            manifest = run(job_from_args(args, video, out_dir, srt), log=log,
+                           progress=bar.progress if bar is not None else _no_progress)
         except ToolMissing as e:
-            print(f"error: {e}", file=sys.stderr)
+            _error(str(e), bar)
             return 3
         except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as e:
             failed += 1

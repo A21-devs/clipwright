@@ -109,3 +109,24 @@ def test_bar_only_on_a_terminal(monkeypatch: pytest.MonkeyPatch):
     assert cli.progress_bar(args) is not None
     args = cli.build_parser().parse_args(["video.mp4", "--no-progress"])
     assert cli.progress_bar(args) is None
+
+
+def test_a_failed_download_prints_its_error_on_a_clean_line(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    from clipwright import download
+
+    class Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    err = Tty()
+    monkeypatch.setattr(sys, "stderr", err)
+    monkeypatch.setattr(download, "available", lambda: True)
+
+    def fail(_url, _folder, log=print, on_progress=None, subtitles=None):
+        on_progress(0.4)
+        raise download.DownloadError("HTTP Error 403: Forbidden")
+
+    monkeypatch.setattr(download, "download", fail)
+    assert cli.main(["https://example.com/v", "--no-captions", "--downloads", str(tmp_path)]) == 4
+    # the bar was drawn, then blanked, then the error went on a line of its own
+    assert err.getvalue().split("\r")[-1] == "error: HTTP Error 403: Forbidden\n"
