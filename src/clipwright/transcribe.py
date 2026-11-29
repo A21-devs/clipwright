@@ -6,6 +6,7 @@ import functools
 import json
 import os
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,11 +55,47 @@ def _is_cuda_error(err: Exception) -> bool:
 Fraction = Callable[[float], None]
 
 
+# rough download sizes of faster-whisper's models, for the "downloading" log line
+MODEL_MB = {"tiny": 75, "tiny.en": 75, "base": 145, "base.en": 145, "small": 485, "small.en": 485,
+            "medium": 1530, "medium.en": 1530, "large-v1": 3090, "large-v2": 3090, "large-v3": 3090,
+            "large": 3090, "turbo": 1620, "large-v3-turbo": 1620}
+
+
+def ensure_model(model_size: str, log: Callable[[str], None]) -> str:
+    """Downloads the model first if it isn't in the Hugging Face cache yet, with a log line,
+    since faster-whisper does it silently (about 485 MB for small) and the run looks frozen.
+    Returns what to pass to WhisperModel: the local model folder, or model_size unchanged when
+    it's a folder already or the check can't be done (faster-whisper then reports any problem
+    itself)."""
+    if Path(model_size).is_dir():
+        return model_size
+    try:
+        from faster_whisper.utils import download_model
+    except ImportError:
+        return model_size
+    try:
+        return str(download_model(model_size, local_files_only=True))
+    except ValueError:  # not a known size or a repo id
+        return model_size
+    except Exception:  # noqa: BLE001 - huggingface_hub's "not in the cache" errors vary by version
+        pass
+    mb = MODEL_MB.get(model_size)
+    log(f"downloading whisper {model_size}" + (f" (about {mb} MB)" if mb else "") + ", only needed once")
+    t = time.perf_counter()
+    path = str(download_model(model_size))
+    log(f"downloaded whisper {model_size} in {time.perf_counter() - t:.0f}s")
+    return path
+
+
 def _run(audio: npt.NDArray[np.float32], model_size: str, device: str, language: str | None,
-         on_progress: Fraction | None = None) -> list[Word]:
+         on_progress: Fraction | None = None, log: Callable[[str], None] = print) -> list[Word]:
     from faster_whisper import WhisperModel
 
-    model = WhisperModel(model_size, device=device, compute_type="float16" if device == "cuda" else "int8")
+    log(f"loading whisper {model_size} on {'the GPU' if device == 'cuda' else 'the CPU'}")
+    t = time.perf_counter()
+    model = WhisperModel(ensure_model(model_size, log), device=device,
+                         compute_type="float16" if device == "cuda" else "int8")
+    log(f"whisper ready in {time.perf_counter() - t:.1f}s")
     segments, _ = model.transcribe(audio, word_timestamps=True, vad_filter=True, language=language)
     words: list[Word] = []
     duration = len(audio) / SAMPLE_RATE
@@ -110,15 +147,15 @@ def transcribe(
     """
     progress = monotonic(on_progress)
     if device == "cpu":
-        return _run(audio, model_size, "cpu", language, progress)
+        return _run(audio, model_size, "cpu", language, progress, log)
     _add_cuda_dll_dirs()
     try:
-        return _run(audio, model_size, "cuda", language, progress)
+        return _run(audio, model_size, "cuda", language, progress, log)
     except (RuntimeError, ValueError, OSError) as err:
         if device == "cuda" or not _is_cuda_error(err):
             raise
         log(f"GPU transcription unavailable ({err}), using CPU. `pip install clipwright[gpu]` fixes this.")
-        return _run(audio, model_size, "cpu", language, progress)
+        return _run(audio, model_size, "cpu", language, progress, log)
 
 
 def save_words(words: list[Word], path: Path) -> None:
