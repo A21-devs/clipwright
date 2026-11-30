@@ -58,10 +58,11 @@ SCHEMA: dict[str, Any] = {
 Ask = Callable[[str, str, dict[str, Any]], Any]  # (prompt, system, schema) -> parsed JSON
 
 
-def shortlist(sig: Signals, opt: Options) -> list[Clip]:
-    """The best non-overlapping windows by signal score, more than will be kept."""
+def shortlist(sig: Signals, opt: Options, cands: Sequence[Clip] | None = None) -> list[Clip]:
+    """The best non-overlapping windows by signal score, more than will be kept. `cands` is
+    segment.candidates(sig, opt) when the caller already has it."""
     size = min(MAX_SHORTLIST, max(opt.count, opt.count * SHORTLIST_FACTOR))
-    return pick(candidates(sig, opt), replace(opt, count=size))
+    return pick(list(cands) if cands is not None else candidates(sig, opt), replace(opt, count=size))
 
 
 def transcript(words: Sequence[Word], clip: Clip) -> str:
@@ -113,9 +114,9 @@ def blend(clips: Sequence[Clip], ratings: dict[int, tuple[float, str]], count: i
 
 
 def find_clips(sig: Signals, opt: Options, words: Sequence[Word], ask: Ask, platform: str | None = None,
-               log: Callable[[str], None] = print) -> list[Clip]:
+               log: Callable[[str], None] = print, cands: Sequence[Clip] | None = None) -> list[Clip]:
     """Clips picked with the model's help, or the plain signal pick if that isn't possible."""
-    short = shortlist(sig, opt)
+    short = shortlist(sig, opt, cands)
     if not words:
         log("no transcript, so --pick has nothing to read: picking from audio and scenes only")
         return pick(short, opt)

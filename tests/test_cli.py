@@ -57,6 +57,16 @@ def test_no_cache_flag_reaches_the_job(tmp_path: Path):
         assert job_from_args(args, video, None, None).cache is expected
 
 
+def test_explain_flag_reaches_the_job(tmp_path: Path):
+    from clipwright.cli import build_parser, check_job_args, job_from_args
+
+    video = tmp_path / "v.mp4"
+    for argv, expected in ([[str(video)], False], [[str(video), "--explain"], True]):
+        args = build_parser().parse_args(argv)
+        assert check_job_args(args) is None
+        assert job_from_args(args, video, None, None).explain is expected
+
+
 def test_keywords_flag(tmp_path: Path, capsys):
     from clipwright.cli import build_parser, check_job_args, job_from_args
 

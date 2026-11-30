@@ -105,3 +105,16 @@ def test_no_clips_and_a_flat_score_still_render():
     sig = Signals(0.5, np.zeros(40))  # 20s, shorter than --min
     page = build_html(sig, Options(), candidates(sig, Options()), [], "short.mp4")
     assert "no clips" in page and "<path" in page
+
+
+def test_rendered_lengths_show_when_pauses_were_cut():
+    sig = signals()
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    later_first = list(reversed(picked))  # lengths follow the order of `picked`, not time
+    lengths = [later_first[0].duration, 12.4]
+    page = build_html(sig, opt, cands, later_first, "x", lengths=lengths)
+    first, second = sorted(later_first, key=lambda c: c.start)
+    assert f"12s after cutting pauses, {first.duration:.0f}s range" in page
+    assert f"({second.duration:.0f}s)" in page

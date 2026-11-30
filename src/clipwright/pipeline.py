@@ -20,6 +20,7 @@ from . import (
     audio,
     cache,
     copywriting,
+    explain,
     jumpcut,
     keywords,
     motion,
@@ -71,6 +72,8 @@ class Job:
     # reuse the loudness curve, scene cuts and whisper transcript saved next to the video (cache.py)
     # and save new ones
     cache: bool = True
+    # write <video>_explain.html next to the clips (explain.py)
+    explain: bool = False
 
 
 def _no_progress(_stage: str, _fraction: float) -> None:
@@ -304,14 +307,16 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     info = probe(job.source)
     log(f"{info.path.name}: {info.duration / 60:.1f} min, {info.width}x{info.height} @ {info.fps:.0f}fps")
     sig, words = analyze(info, job, log, progress)
+    # scored once, the report draws the same windows the clips were picked from
+    cands = segment.candidates(sig, job.clips)
     if job.pick:
         backend, model = job.pick, job.copy_model
         clips = aipick.find_clips(
             sig, job.clips, words,
             lambda prompt, system, schema: copywriting.ask_json(backend, prompt, system, schema, model),
-            job.platform, log)
+            job.platform, log, cands=cands)
     else:
-        clips = segment.find_clips(sig, job.clips)
+        clips = segment.pick(cands, job.clips)
     if not clips:
         raise RuntimeError("no clips found, is the video shorter than --min?")
 
@@ -365,11 +370,24 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
         results.append(entry)
         progress("render", i / len(clips))
 
+    # after the renders, so it shows the lengths after --jumpcut like the log and manifest do
+    report_path = out_dir / f"{stem}_explain.html"
+    report: str | None = None
+    if job.explain:
+        page = explain.build_html(sig, job.clips, cands, clips, info.path.name,
+                                  lengths=[float(r["length"]) for r in results])
+        report_path.write_text(page, encoding="utf-8")
+        report = report_path.name
+        log(f"wrote {report}")
+    else:
+        # one from an earlier --explain run would describe clips that aren't there anymore
+        report_path.unlink(missing_ok=True)
+
     manifest = out_dir / "manifest.json"
     _write_manifest(manifest, {"source": str(info.path), "duration": info.duration, "platform": job.platform,
                                "url": job.url, "pick": job.pick, "copy": job.copy, "copy_model": job.copy_model,
                                "render": asdict(job.render), "keywords": job.keywords,
-                               "words": words_file, "clips": results})
+                               "words": words_file, "explain": report, "clips": results})
     progress("done", 1.0)
     return manifest
 

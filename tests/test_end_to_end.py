@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ def test_pipeline_finds_the_loud_part_and_renders_vertical(tmp_path: Path):
     assert clip["start"] <= 45 and clip["end"] >= 50
     assert manifest["render"]["encoder"] == "libx264"
     assert manifest["words"] is None
+    assert manifest["explain"] is None
     cover = probe(tmp_path / "out" / clip["thumbnail"])
     assert (cover.width, cover.height) == (720, 1280)
 
@@ -64,3 +66,20 @@ def test_relative_source_path_from_the_video_folder(tmp_path: Path, monkeypatch:
     clip = manifest["clips"][0]
     assert (tmp_path / "out" / clip["file"]).stat().st_size > 0
     assert bool(clip["subtitles"]) == captions
+
+
+def test_explain_writes_a_report_and_a_plain_rerun_removes_it(tmp_path: Path):
+    src = tmp_path / "long.mp4"
+    make_video(src)
+    out = tmp_path / "out"
+    job = Job(source=src, out_dir=out, clips=Options(count=2, min_len=15, max_len=25),
+              render=RenderOptions(encoder="libx264"), captions=False, explain=True)
+    logs: list[str] = []
+    manifest = json.loads(run(job, log=logs.append).read_text())
+    assert manifest["explain"] == "long_explain.html"
+    page = (out / "long_explain.html").read_text(encoding="utf-8")
+    assert "long.mp4" in page and page.count('class="pick"') == 2
+    assert "wrote long_explain.html" in logs
+
+    again = json.loads(run(replace(job, explain=False), log=lambda _m: None).read_text())
+    assert again["explain"] is None and not (out / "long_explain.html").exists()

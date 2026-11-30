@@ -63,6 +63,9 @@ def add_job_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-cache", action="store_true",
                    help="analyze the video from scratch and don't save <video>.clipwright.json next to it (normally "
                         "the loudness, scene cuts and transcript are saved there so re-runs skip them)")
+    p.add_argument("--explain", action="store_true",
+                   help="also write <video>_explain.html to the output folder: loudness, motion, speech, scene cuts "
+                        "and the score over time, with the picked clips highlighted, to see why they were picked")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -150,6 +153,7 @@ def job_from_args(args: argparse.Namespace, video: Path, out_dir: Path | None, s
         pick=args.pick,
         keywords=list(args.keywords or []),
         cache=not args.no_cache,
+        explain=args.explain,
     )
 
 

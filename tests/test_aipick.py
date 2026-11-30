@@ -211,3 +211,10 @@ def test_pipeline_uses_pick_and_records_it(tmp_path, monkeypatch: pytest.MonkeyP
     assert calls == [("openai", "m")]
     assert data["pick"] == "openai"
     assert all(any(r.startswith("AI ") for r in c["reasons"]) for c in data["clips"])
+
+
+def test_shortlist_uses_the_given_candidates():
+    # run() scores the windows once and hands them over, so --explain draws the same ones
+    given = [Clip(10.0, 40.0, 1.0), Clip(100.0, 130.0, 3.0), Clip(105.0, 135.0, 2.0)]
+    short = aipick.shortlist(signals(), Options(count=1), given)
+    assert short == [Clip(10.0, 40.0, 1.0), Clip(100.0, 130.0, 3.0)]

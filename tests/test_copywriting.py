@@ -161,7 +161,7 @@ def test_setup_failures_stop_after_the_first_clip(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(pipeline, "probe", lambda p: type("I", (), {"path": Path("v.mp4"), "duration": 90.0,
                                                                     "width": 1, "height": 1, "fps": 30.0})())
     monkeypatch.setattr(pipeline, "analyze", lambda *a: (None, [Word(1, 2, "hi")]))
-    monkeypatch.setattr(pipeline.segment, "find_clips",
+    monkeypatch.setattr(pipeline.segment, "candidates",
                         lambda *a: [Clip(i * 20.0, i * 20.0 + 15, 1.0, ()) for i in range(3)])
     monkeypatch.setattr(pipeline, "_render_one",
                         lambda *a, **k: pipeline.Rendered("c.mp4", None, None, None, 15.0))
