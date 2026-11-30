@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+from array import array
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,11 +93,12 @@ def read_pipe(cmd: list[str], w: int, h: int, fps: float, error: str,
     the RuntimeError message when ffmpeg fails.
 
     columns=False keeps only each frame's mean, a one-column Motion with the same `energy`.
-    For a whole video that's 4 bytes a frame instead of about 1 KB (57 MB for 3 hours at 5 fps),
-    when nothing needs `focus`."""
+    That's 4 bytes a frame instead of about 1 KB (57 MB for 3 hours at 5 fps), for callers that
+    don't need `focus`."""
     frame_bytes = w * h
     width = w if columns else 1
-    rows: list[FloatArray] = [np.zeros(width, dtype=np.float32)]
+    rows: list[FloatArray] = [np.zeros(w, dtype=np.float32)]
+    means = array("f", [0.0])  # columns=False: no array object per frame
     # stderr goes to a file: a broken input can print more than a pipe buffer holds, and nothing
     # reads stderr until stdout is done, which would deadlock
     with tempfile.TemporaryFile() as err:
@@ -113,7 +115,10 @@ def read_pipe(cmd: list[str], w: int, h: int, fps: float, error: str,
                 cur = np.frombuffer(buf, dtype=np.uint8).reshape(h, w).astype(np.int16)
                 if prev is not None:
                     diff = np.abs(cur - prev).mean(axis=0)
-                    rows.append((diff if columns else diff.mean(keepdims=True)).astype(np.float32))
+                    if columns:
+                        rows.append(diff.astype(np.float32))
+                    else:
+                        means.append(float(diff.mean()))
                 prev = cur
                 frames += 1
                 if on_frame is not None:
@@ -133,6 +138,8 @@ def read_pipe(cmd: list[str], w: int, h: int, fps: float, error: str,
             raise RuntimeError(f"{error}:\n{tail}")
     if prev is None:  # no frames at all (e.g. start past the end)
         return Motion(fps, np.zeros((0, width), dtype=np.float32)), stderr
+    if not columns:
+        return Motion(fps, np.frombuffer(means, dtype=np.float32).reshape(-1, 1).copy()), stderr
     return Motion(fps, np.vstack(rows)), stderr
 
 
