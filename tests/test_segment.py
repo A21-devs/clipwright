@@ -110,3 +110,12 @@ def test_flicker_is_still_penalised():
     by_start = {c.start: c for c in candidates(sig, Options(min_len=30, max_len=30))}
     assert by_start[305.0].score < by_start[0.0].score
     assert "scene changes" not in by_start[305.0].reasons
+
+
+def test_short_windows_dont_win_on_a_few_cuts():
+    # 7/min everywhere plus a burst of 4 cuts at 100-115s: a 20s window around the burst used to
+    # count it as a much higher rate than a 40s one and pull the clip down to --min
+    cuts = set(_every(60 / 7, 600)) | {101.0, 105.0, 109.0, 113.0}
+    sig = Signals(0.5, flat(600), cuts=tuple(cuts))
+    by_len = {c.duration: c for c in candidates(sig, Options(min_len=20, max_len=40)) if c.start == 98.0}
+    assert by_len[40.0].score >= by_len[20.0].score

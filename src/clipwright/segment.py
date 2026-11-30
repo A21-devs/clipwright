@@ -86,6 +86,9 @@ KEYWORD_TAIL = 1.0  # seconds at the end of a window where a hit doesn't count
 # from making any single cut huge.
 CUT_WEIGHT = 0.3
 CUT_FULL = 3.0
+# The bonus measures density over at least this many seconds. In a 20s window three cuts are
+# already 9/min, so without it the shortest allowed clip would win on a couple of lucky cuts.
+CUT_SPAN = 40.0
 CUT_RATE_FLOOR = 0.5  # cuts per minute
 CUT_FLICKER = 20.0    # cuts per minute above which it's flicker, not action
 
@@ -118,7 +121,8 @@ def _window_score(sig: Signals, a: int, b: int, hook: int,
         # Cut density counts relative to the video's own rate, like loudness is z-scored.
         # Gameplay cuts 6+ times a minute everywhere (camera snaps, UI popups), so an absolute
         # scale would be maxed in every window.
-        ratio = per_min / max(sig.cut_rate, CUT_RATE_FLOOR)
+        dense = n_cuts / (max(t1 - t0, CUT_SPAN) / 60)
+        ratio = dense / max(sig.cut_rate, CUT_RATE_FLOOR)
         lift = min(max((ratio - 1.0) / (CUT_FULL - 1.0), 0.0), 1.0)
         score += CUT_WEIGHT * lift
         # a ton of cuts = menu flicker / loading screens
