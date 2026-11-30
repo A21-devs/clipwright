@@ -77,7 +77,8 @@ def test_second_run_reuses_loudness_and_cuts(video: Path, fakes: Counts):
 def test_motion_is_on_the_loudness_timeline(video: Path, fakes: Counts):
     sig = analyze(video)
     assert sig.motion is not None and len(sig.motion) == len(sig.loudness) == 120
-    assert sig.motion[:78].max() == pytest.approx(0.5) and sig.motion[82:].min() == pytest.approx(8.0)
+    # z-scored: the still part is below average, the busy part from 40s above it
+    assert sig.motion[:78].max() < 0 < sig.motion[82:].min()
 
 
 def test_a_cache_without_motion_scans_again(video: Path, fakes: Counts):
@@ -88,7 +89,7 @@ def test_a_cache_without_motion_scans_again(video: Path, fakes: Counts):
     cache_path(video).write_text(json.dumps(saved), encoding="utf-8")
     sig = analyze(video)
     assert (fakes.decodes, fakes.scene_runs) == (1, 2)
-    assert sig.motion is not None and sig.motion.max() == pytest.approx(8.0)
+    assert sig.motion is not None and sig.motion[82:].min() > 0
     assert AnalysisCache(video).get_motion(scenes.FPS) is not None
 
 

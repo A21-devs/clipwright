@@ -101,7 +101,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         if silent:
             # Roblox's recorder (and muted OBS tracks) write an audio stream of pure silence.
             # Treat it as no audio, otherwise every window ties and it just picks the start.
-            log("audio track is silent, picking clips from scene changes only")
+            log("audio track is silent, picking clips from motion and scene changes only")
             pcm = None
             db = np.zeros(len(db))
             quiet = []
@@ -177,7 +177,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         cuts=tuple(cuts),
         boundaries=tuple(boundaries),
         keywords=tuple(hits),
-        motion=motion.per_hop(energy, scenes.FPS, job.hop, len(db)),
+        motion=segment.motion_signal(motion.per_hop(energy, scenes.FPS, job.hop, len(db))),
     )
     log(f"analysis done in {time.perf_counter() - t:.1f}s ({len(cuts)} cuts, {len(words)} words)")
     return sig, words
