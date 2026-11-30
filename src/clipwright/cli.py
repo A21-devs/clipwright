@@ -63,6 +63,9 @@ def add_job_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-cache", action="store_true",
                    help="analyze the video from scratch and don't save <video>.clipwright.json next to it (normally "
                         "the loudness, scene cuts and transcript are saved there so re-runs skip them)")
+    p.add_argument("--explain", action="store_true",
+                   help="also write <video>_explain.html to the output folder: loudness, motion, speech, scene cuts "
+                        "and the score over time, with the picked clips highlighted, to see why they were picked")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,9 +79,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--srt", type=Path,
                    help="use this subtitle file instead of transcribing (default: <video name>.srt next to the "
                         "video, if there is one)")
-    p.add_argument("--explain", action="store_true",
-                   help="also write <video>_explain.html to the output folder: loudness, motion, speech, scene cuts "
-                        "and the score over time, with the picked clips highlighted, to see why they were picked")
     p.add_argument("--json", action="store_true",
                    help="print the finished manifest (or, for a folder, the list of runs) as JSON on stdout and "
                         "send the progress log to stderr, for scripts and agents")
