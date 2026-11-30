@@ -5,7 +5,7 @@ Everything here is pure (numbers in, numbers out) so it's easy to test.
 Signals, all on a timeline of `hop` seconds:
 - loudness: z-scored dB, how loud this moment is compared to the rest of the video
 - speech: words per second from the transcript (0 if no transcript)
-- cuts: scene cut timestamps
+- cuts: scene cut timestamps (scored by density relative to the whole video's cut rate)
 - keywords: when and which --keywords phrases were said
 
 A window's score rewards sustained energy, a strong peak (something happens), talking,
@@ -50,6 +50,11 @@ class Signals:
     def duration(self) -> float:
         return len(self.loudness) * self.hop
 
+    @property
+    def cut_rate(self) -> float:
+        """Average scene cuts per minute over the whole video."""
+        return len(self.cuts) / (self.duration / 60) if self.duration > 0 else 0.0
+
     def __post_init__(self) -> None:
         # the scoring uses bisect on these, so they have to be sorted
         object.__setattr__(self, "cuts", tuple(sorted(self.cuts)))
@@ -74,6 +79,18 @@ class Options:
 KEYWORD_WEIGHT = 2.5
 KEYWORD_CAP = 3
 KEYWORD_TAIL = 1.0  # seconds at the end of a window where a hit doesn't count
+
+# Scene cuts: the bonus grows from 0 at the video's average cut rate to CUT_WEIGHT at CUT_FULL
+# times it. On real gameplay recordings (6-7 cuts/min) about 1 in 10 windows cuts at twice the
+# average and 1 in 100 at three times. The floor keeps a video with one or two cuts in an hour
+# from making any single cut huge.
+CUT_WEIGHT = 0.3
+CUT_FULL = 3.0
+# The bonus measures density over at least this many seconds. In a 20s window three cuts are
+# already 9/min, so without it the shortest allowed clip would win on a couple of lucky cuts.
+CUT_SPAN = 40.0
+CUT_RATE_FLOOR = 0.5  # cuts per minute
+CUT_FLICKER = 20.0    # cuts per minute above which it's flicker, not action
 
 
 def _window_score(sig: Signals, a: int, b: int, hook: int,
@@ -100,10 +117,18 @@ def _window_score(sig: Signals, a: int, b: int, hook: int,
     t0, t1 = a * sig.hop, b * sig.hop
     n_cuts = bisect_left(sig.cuts, t1) - bisect_left(sig.cuts, t0)
     if n_cuts:
-        # some cuts = action, a ton of cuts = menu flicker / loading screens
         per_min = n_cuts / ((t1 - t0) / 60)
-        score += 0.3 * min(per_min, 6) / 6 - (0.5 if per_min > 20 else 0)
-        if 2 <= per_min <= 20:
+        # Cut density counts relative to the video's own rate, like loudness is z-scored.
+        # Gameplay cuts 6+ times a minute everywhere (camera snaps, UI popups), so an absolute
+        # scale would be maxed in every window.
+        dense = n_cuts / (max(t1 - t0, CUT_SPAN) / 60)
+        ratio = dense / max(sig.cut_rate, CUT_RATE_FLOOR)
+        lift = min(max((ratio - 1.0) / (CUT_FULL - 1.0), 0.0), 1.0)
+        score += CUT_WEIGHT * lift
+        # a ton of cuts = menu flicker / loading screens
+        if per_min > CUT_FLICKER:
+            score -= 0.5
+        elif per_min >= 2 and lift >= 0.5:
             reasons.append("scene changes")
     if sig.keywords:
         # a phrase in the last second would be cut off mid-word, or right after it's said
