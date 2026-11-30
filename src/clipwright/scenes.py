@@ -1,6 +1,7 @@
 """Scene cut detection with ffmpeg's scene score.
 
-Runs on a tiny low-fps copy of the video so a 15 minute recording takes seconds.
+Runs on a tiny low-fps copy of the video so a 15 minute recording takes seconds. `scan` gets the
+cuts and the whole video's motion (motion.py) out of that same decode.
 """
 
 from __future__ import annotations
@@ -9,12 +10,13 @@ import re
 from pathlib import Path
 
 from . import ffprogress
+from .motion import Motion, read_pipe, small_size
 from .probe import require
 
 _PTS = re.compile(r"pts_time:([0-9.]+)")
 _SCORE = re.compile(r"lavfi\.scene_score=([0-9.]+)")
 
-# defaults for detect_cuts, also the key the analysis cache saves cuts under
+# defaults for scan, also the key the analysis cache saves cuts and motion under
 THRESHOLD = 0.35
 FPS = 5
 
@@ -36,24 +38,34 @@ def parse_scores(stderr: str, threshold: float) -> list[float]:
     return cuts
 
 
-def detect_cuts(path: Path, video_stream: int = 0, threshold: float = THRESHOLD, fps: int = FPS,
-                duration: float = 0.0, on_progress: ffprogress.Fraction | None = None) -> list[float]:
-    """Times of scene cuts. With `duration` (the video's length) and `on_progress`, reports the
-    fraction of the video scanned while ffmpeg runs, which is minutes on a long VOD."""
-    # Every frame goes through (select only computes the score) and the metadata filter prints
-    # the ones over the threshold. `select='gt(scene,T)'` would be the same cuts, but it drops
-    # the other frames and ffmpeg's progress follows the output, so the bar would only move at a
-    # cut (never, without any).
-    vf = (f"fps={fps},scale=192:-2,select='gte(scene,0)',"
-          f"metadata=mode=print:key=lavfi.scene_score:value={threshold}:function=greater")
-    proc = ffprogress.run(
-        [require("ffmpeg"), "-hide_banner", "-nostats", "-i", str(path), "-map", f"0:{video_stream}",
-         "-an", "-vf", vf, "-f", "null", "-"],
-        duration, on_progress if duration > 0 else None,
-        # ffmpeg's own log lines are dropped, the stream info alone is a few KB per run
-        keep=lambda line: "Parsed_metadata" in line,
-    )
-    if proc.returncode != 0:
-        tail = "\n".join(proc.stderr.strip().splitlines()[-5:])
-        raise RuntimeError(f"scene detection failed for {path.name}:\n{tail}")
-    return parse_scores(proc.stderr, threshold)
+def scan(path: Path, video_stream: int, width: int, height: int, threshold: float = THRESHOLD,
+         fps: int = FPS, duration: float = 0.0,
+         on_progress: ffprogress.Fraction | None = None) -> tuple[list[float], Motion]:
+    """Scene cuts and the whole video's Motion at `fps`, from one decode.
+
+    Decoding is the slow part of both, so the 5 fps stream is split. One branch goes through the
+    scene score: every frame passes select (which only computes the score) and the metadata
+    filter prints the ones over `threshold` to stderr. The other is scaled to motion's tiny gray
+    frames and read from stdout. stdout carries the frames, so progress comes from the number of
+    frames read instead of ffmpeg's -progress."""
+    w, h = small_size(width, height)
+    graph = (f"[0:{video_stream}]fps={fps},split[a][b];"
+             f"[a]scale=192:-2,select='gte(scene,0)',"
+             f"metadata=mode=print:key=lavfi.scene_score:value={threshold}:function=greater[s];"
+             f"[b]scale={w}:{h}:flags=area,format=gray[m]")
+    cmd = [require("ffmpeg"), "-hide_banner", "-nostats", "-nostdin", "-i", str(path),
+           "-filter_complex", graph,
+           "-map", "[m]", "-f", "rawvideo", "-",
+           "-map", "[s]", "-f", "null", "-"]
+    expected = duration * fps
+    report = None
+    if on_progress is not None and expected > 0:
+        # one call per frame is 54,000 calls on a 3 hour video, and serve and the MCP server pass
+        # each one on. Report in 0.5% steps, about as often as ffmpeg's -progress would.
+        step = max(1, int(expected / 200))
+
+        def report(n: int) -> None:
+            if n % step == 0:
+                on_progress(min(1.0, n / expected))
+    motion, stderr = read_pipe(cmd, w, h, float(fps), f"scene detection failed for {path.name}", report)
+    return parse_scores(stderr, threshold), motion

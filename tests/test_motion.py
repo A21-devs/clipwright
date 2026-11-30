@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from clipwright.motion import Motion, focus, read_motion, small_size
+from clipwright.motion import Motion, focus, per_hop, read_motion, small_size
 
 
 def test_small_size_keeps_aspect_and_even_height():
@@ -120,3 +120,17 @@ def test_ffmpeg_is_killed_when_reading_fails(tmp_path: Path, monkeypatch: pytest
         read_motion(src, 0, 320, 180)
     assert calls == 3
     assert started and started[0].poll() is not None
+
+
+def test_per_hop_averages_frames_into_hops():
+    # 5 fps into 0.5s hops: frames 0-2 land in hop 0, 3-4 in hop 1, 5-7 in hop 2, ...
+    energy = [0.0, 3.0, 3.0, 6.0, 6.0, 1.0, 1.0, 1.0]
+    out = per_hop(energy, 5.0, 0.5, 4)
+    # frame 0 is the placeholder, it takes frame 1's value instead of pulling hop 0 down
+    assert out.tolist() == pytest.approx([3.0, 6.0, 1.0, 0.0])
+
+
+def test_per_hop_trims_and_pads():
+    assert per_hop([2.0] * 50, 5.0, 0.5, 3).tolist() == [2.0, 2.0, 2.0]
+    assert per_hop([], 5.0, 0.5, 2).tolist() == [0.0, 0.0]
+    assert per_hop([1.0], 5.0, 0.5, 0).size == 0

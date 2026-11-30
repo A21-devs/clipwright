@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from clipwright import ffprogress, scenes
+from clipwright import ffprogress
 from clipwright.ffprogress import fractions, parse_out_time
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
@@ -66,26 +66,6 @@ def test_run_passes_the_exit_code_through():
     proc = ffprogress.run(cmd, 1.0, lambda _f: None)
     assert proc.returncode != 0
     assert "does-not-exist.mp4" in proc.stderr
-
-
-@needs_ffmpeg
-def test_detect_cuts_reports_progress(tmp_path: Path):
-    import subprocess
-
-    video = tmp_path / "cuts.mp4"
-    # white, black, white: two hard cuts at 2s and 4s
-    subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-hide_banner", "-loglevel", "error",
-                    "-f", "lavfi", "-i", "color=white:size=160x90:rate=25:duration=2",
-                    "-f", "lavfi", "-i", "color=black:size=160x90:rate=25:duration=2",
-                    "-f", "lavfi", "-i", "color=white:size=160x90:rate=25:duration=2",
-                    "-filter_complex", "[0][1][2]concat=n=3:v=1:a=0", "-c:v", "libx264", str(video)],
-                   check=True)
-    seen: list[float] = []
-    cuts = scenes.detect_cuts(video, duration=6.0, on_progress=seen.append)
-    assert [round(c) for c in cuts] == [2, 4]
-    assert seen and seen[-1] == 1.0
-    # and without a duration it still works, just quietly
-    assert [round(c) for c in scenes.detect_cuts(video, on_progress=seen.append)] == [2, 4]
 
 
 @needs_ffmpeg

@@ -7,6 +7,7 @@ Signals, all on a timeline of `hop` seconds:
 - speech: words per second from the transcript (0 if no transcript)
 - cuts: scene cut timestamps (scored by density relative to the whole video's cut rate)
 - keywords: when and which --keywords phrases were said
+- motion: how much the picture changes (motion.py energy, 0-255), not scored yet
 
 A window's score rewards sustained energy, a strong peak (something happens), talking,
 and a good first few seconds (the hook). Clips are then snapped to quiet moments or
@@ -45,6 +46,8 @@ class Signals:
     boundaries: tuple[float, ...] = ()  # good cut points: silence midpoints, sentence ends
     # --keywords hits: (time the phrase starts, phrase), see keywords.find
     keywords: tuple[tuple[float, str], ...] = ()
+    # mean absolute frame difference per hop (motion.per_hop), None when it wasn't measured
+    motion: FloatArray | None = None
 
     @property
     def duration(self) -> float:

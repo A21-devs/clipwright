@@ -76,8 +76,18 @@ def test_unreadable_cache_is_ignored(video: Path, content: str):
 def test_damaged_sections_are_treated_as_missing(video: Path):
     c = AnalysisCache(video)
     c.data.update(audio={"hop": 0.5, "db": "nope"}, cuts={"key": "0.35@5", "times": [None]},
-                  transcripts={"small|auto": [[1, 2]]})
+                  transcripts={"small|auto": [[1, 2]]}, motion={"fps": 5, "energy": ["x"]})
     assert c.get_audio(0.5) is None and c.get_cuts(0.35, 5) is None and c.get_words("small", None) is None
+    assert c.get_motion(5) is None
+
+
+def test_motion_round_trips_for_its_fps(video: Path):
+    c = AnalysisCache(video)
+    c.put_motion(5, [0.0, 1.234567, 9.0])
+    assert c.save()
+    again = AnalysisCache(video)
+    assert again.get_motion(5) == [0.0, 1.23, 9.0]
+    assert again.get_motion(10) is None
 
 
 def test_save_without_changes_writes_nothing(video: Path):

@@ -1,5 +1,6 @@
 """analyze() reusing the loudness curve and scene cuts saved next to the video."""
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ import pytest
 from clipwright import audio, pipeline, scenes, transcribe
 from clipwright import cache as cache_module
 from clipwright.cache import AnalysisCache, cache_path
+from clipwright.motion import Motion
 from clipwright.probe import MediaInfo
 
 
@@ -33,12 +35,14 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Counts:
         # quiet tone with a loud stretch in the middle, so the curve isn't flat
         return (np.where((t > 20) & (t < 30), 0.8, 0.02) * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
 
-    def cuts(_path: Path, _stream: int = 0, *_a: object, **_k: object) -> list[float]:
+    def scan(_path: Path, _stream: int = 0, *_a: object, **_k: object) -> tuple[list[float], Motion]:
         counts.scene_runs += 1
-        return [12.0, 31.5]
+        # 60s at 5 fps, moving a lot from 40s on
+        cols = np.where(np.arange(300)[:, None] >= 200, 8.0, 0.5).repeat(4, axis=1).astype(np.float32)
+        return [12.0, 31.5], Motion(5.0, cols)
 
     monkeypatch.setattr(audio, "decode_pcm", decode)
-    monkeypatch.setattr(scenes, "detect_cuts", cuts)
+    monkeypatch.setattr(scenes, "scan", scan)
     return counts
 
 
@@ -66,6 +70,26 @@ def test_second_run_reuses_loudness_and_cuts(video: Path, fakes: Counts):
     # the cache rounds dB to 2 places, the z-scores barely move
     assert np.allclose(second.loudness, first.loudness, atol=1e-3)
     assert second.boundaries == first.boundaries
+    assert first.motion is not None and second.motion is not None
+    assert np.allclose(second.motion, first.motion, atol=0.01)
+
+
+def test_motion_is_on_the_loudness_timeline(video: Path, fakes: Counts):
+    sig = analyze(video)
+    assert sig.motion is not None and len(sig.motion) == len(sig.loudness) == 120
+    assert sig.motion[:78].max() == pytest.approx(0.5) and sig.motion[82:].min() == pytest.approx(8.0)
+
+
+def test_a_cache_without_motion_scans_again(video: Path, fakes: Counts):
+    analyze(video)
+    # what a cache written before motion was measured looks like
+    saved = json.loads(cache_path(video).read_text(encoding="utf-8"))
+    del saved["motion"]
+    cache_path(video).write_text(json.dumps(saved), encoding="utf-8")
+    sig = analyze(video)
+    assert (fakes.decodes, fakes.scene_runs) == (1, 2)
+    assert sig.motion is not None and sig.motion.max() == pytest.approx(8.0)
+    assert AnalysisCache(video).get_motion(scenes.FPS) is not None
 
 
 def test_cache_off_neither_reads_nor_writes(video: Path, fakes: Counts):
