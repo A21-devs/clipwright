@@ -5,7 +5,7 @@ from html.parser import HTMLParser
 import numpy as np
 
 from clipwright.explain import best_start_scores, build_html, downsample, lanes
-from clipwright.segment import Clip, Options, Signals, find_clips
+from clipwright.segment import Clip, Options, Signals, candidates, pick
 
 
 def signals(seconds: float = 600, hop: float = 0.5) -> Signals:
@@ -50,16 +50,21 @@ def test_downsample_keeps_peaks_and_gaps():
 
 def test_lanes_skip_signals_that_are_missing_or_flat():
     sig = signals()
-    assert [lane.name for lane in lanes(sig, Options())] == ["score", "loudness", "motion", "speech"]
+    assert [lane.name for lane in lanes(sig, candidates(sig, Options()))] == ["score", "loudness", "motion", "speech"]
     silent = Signals(0.5, np.zeros(1200), cuts=(10.0,))
-    assert [lane.name for lane in lanes(silent, Options())] == ["score"]
+    assert [lane.name for lane in lanes(silent, candidates(silent, Options()))] == ["score"]
+
+
+def report(sig: Signals, opt: Options, title: str) -> tuple[str, list[Clip]]:
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    return build_html(sig, opt, cands, picked, title), picked
 
 
 def test_report_shows_picks_reasons_cuts_and_keywords():
     sig = signals()
     opt = Options(count=2, min_len=20, max_len=40)
-    picked = find_clips(sig, opt)
-    page = build_html(sig, opt, picked, "my <video>.mp4")
+    page, _picked = report(sig, opt, "my <video>.mp4")
     parser = Collect()
     parser.feed(page)
     assert parser.tags.count("svg") == 1 and "script" not in parser.tags
@@ -81,11 +86,25 @@ def test_long_videos_stay_small():
     sig = Signals(0.5, rng.normal(size=n), motion=rng.normal(size=n),
                   cuts=tuple(float(t) for t in range(0, 3 * 3600, 9)))
     opt = Options(count=6)
-    page = build_html(sig, opt, find_clips(sig, opt), "vod.mp4")
+    page, _picked = report(sig, opt, "vod.mp4")
     assert len(page) < 600_000
+
+
+def test_the_score_lane_uses_the_given_candidates(monkeypatch):
+    import clipwright.segment as segment
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise AssertionError("candidates scored again")
+
+    sig = signals()
+    opt = Options(count=1)
+    cands = candidates(sig, opt)
+    monkeypatch.setattr(segment, "candidates", boom)
+    page = build_html(sig, opt, cands, pick(cands, opt), "x")
+    assert page.count('class="pick"') == 1
 
 
 def test_no_clips_and_a_flat_score_still_render():
     sig = Signals(0.5, np.zeros(40))  # 20s, shorter than --min
-    page = build_html(sig, Options(), [], "short.mp4")
+    page = build_html(sig, Options(), candidates(sig, Options()), [], "short.mp4")
     assert "no clips" in page and "<path" in page

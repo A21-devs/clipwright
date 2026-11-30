@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
-from .segment import Clip, Options, Signals, candidates
+from .segment import Clip, Options, Signals
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -103,9 +103,11 @@ def _wrap(text: str, width: int) -> list[str]:
     return lines
 
 
-def lanes(sig: Signals, opt: Options) -> list[Lane]:
+def lanes(sig: Signals, cands: Sequence[Clip]) -> list[Lane]:
+    """`cands` is segment.candidates' list, the one the clips were picked from. Scoring every
+    window again here would double the cost of picking (about 3s on a 3 hour video)."""
     duration = sig.duration
-    out = [Lane("score", best_start_scores(candidates(sig, opt), duration), 1.0,
+    out = [Lane("score", best_start_scores(cands, duration), 1.0,
                 "best clip starting at each second")]
     if np.any(sig.loudness):
         out.append(Lane("loudness", np.asarray(sig.loudness, dtype=np.float64), sig.hop, "z-score"))
@@ -116,10 +118,11 @@ def lanes(sig: Signals, opt: Options) -> list[Lane]:
     return out
 
 
-def build_html(sig: Signals, opt: Options, picked: Sequence[Clip], title: str) -> str:
-    """The report page. `picked` are the clips that were rendered (in any order)."""
+def build_html(sig: Signals, opt: Options, cands: Sequence[Clip], picked: Sequence[Clip], title: str) -> str:
+    """The report page. `cands` are all the scored windows (segment.candidates), `picked` the
+    clips that were rendered (in any order)."""
     duration = sig.duration
-    rows = lanes(sig, opt)
+    rows = lanes(sig, cands)
     # one extra lane for the cut ticks and keyword marks
     height = (len(rows) + 1) * (LANE_H + GAP) + 30
     svg: list[str] = [f'<svg viewBox="0 0 {WIDTH} {height}" role="img" '
