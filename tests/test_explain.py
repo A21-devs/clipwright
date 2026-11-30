@@ -1,0 +1,107 @@
+import math
+import re
+from html.parser import HTMLParser
+
+import numpy as np
+
+from clipwright.explain import best_start_scores, build_html, downsample, lanes
+from clipwright.segment import Clip, Options, Signals, candidates, pick
+
+
+def signals(seconds: float = 600, hop: float = 0.5) -> Signals:
+    n = int(seconds / hop)
+    loud = np.zeros(n)
+    loud[400:440] = 3.0
+    return Signals(hop, loud, speech=np.full(n, 1.0), motion=np.linspace(-1, 1, n),
+                   cuts=(30.0, 210.0), keywords=((205.0, "no way"),))
+
+
+class Collect(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[str] = []
+        self.text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append(tag)
+
+    def handle_data(self, data: str) -> None:
+        self.text.append(data)
+
+
+def test_best_start_scores_keeps_the_highest_per_second():
+    cands = [Clip(1.0, 21.0, 0.5), Clip(1.4, 31.0, 0.9), Clip(3.0, 23.0, -0.2)]
+    out = best_start_scores(cands, 5.0)
+    assert len(out) == 5
+    assert out[1] == 0.9 and out[3] == -0.2
+    assert math.isnan(out[0]) and math.isnan(out[2]) and math.isnan(out[4])
+
+
+def test_downsample_keeps_peaks_and_gaps():
+    v = np.zeros(10_000)
+    v[5_001] = 7.0
+    out = downsample(v, 100)
+    assert len(out) == 100 and out.max() == 7.0
+    gaps = np.full(400, np.nan)
+    assert np.isnan(downsample(gaps, 100)).all()
+    short = np.arange(5.0)
+    assert downsample(short, 100) is short
+
+
+def test_lanes_skip_signals_that_are_missing_or_flat():
+    sig = signals()
+    assert [lane.name for lane in lanes(sig, candidates(sig, Options()))] == ["score", "loudness", "motion", "speech"]
+    silent = Signals(0.5, np.zeros(1200), cuts=(10.0,))
+    assert [lane.name for lane in lanes(silent, candidates(silent, Options()))] == ["score"]
+
+
+def report(sig: Signals, opt: Options, title: str) -> tuple[str, list[Clip]]:
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    return build_html(sig, opt, cands, picked, title), picked
+
+
+def test_report_shows_picks_reasons_cuts_and_keywords():
+    sig = signals()
+    opt = Options(count=2, min_len=20, max_len=40)
+    page, _picked = report(sig, opt, "my <video>.mp4")
+    parser = Collect()
+    parser.feed(page)
+    assert parser.tags.count("svg") == 1 and "script" not in parser.tags
+    assert page.count('class="pick"') == 2
+    assert page.count('class="cut"') == 2
+    assert '"no way"' in page
+    assert "my &lt;video&gt;.mp4" in page and "<video>" not in page
+    text = "".join(parser.text)
+    assert "loud moment" in text  # the reason for the 200-220s pick
+    assert "2 clips, 20-40s" in text
+    # every path coordinate is inside the drawing
+    for x, y in re.findall(r"[ML](-?[0-9.]+),(-?[0-9.]+)", page):
+        assert 0 <= float(x) <= 1000 and float(y) >= 0
+
+
+def test_long_videos_stay_small():
+    rng = np.random.default_rng(0)
+    n = 3 * 3600 * 2  # 3 hours at 0.5s
+    sig = Signals(0.5, rng.normal(size=n), motion=rng.normal(size=n),
+                  cuts=tuple(float(t) for t in range(0, 3 * 3600, 9)))
+    opt = Options(count=6)
+    page, _picked = report(sig, opt, "vod.mp4")
+    assert len(page) < 600_000
+
+
+def test_the_score_lane_uses_the_given_candidates():
+    # one hand-made window: if the report scored the signals itself there'd be ~1700 points
+    sig = signals()
+    score = lanes(sig, [Clip(100.0, 130.0, 1.5)])[0]
+    assert score.name == "score"
+    assert np.count_nonzero(np.isfinite(score.values)) == 1 and score.values[100] == 1.5
+    page = build_html(sig, Options(count=1), [Clip(100.0, 130.0, 1.5)], [], "x")
+    first = re.search(r'<path class="line l0" d="([^"]*)"', page)
+    assert first is not None and first.group(1).count("M") == 1 and "L" not in first.group(1)
+
+
+def test_no_clips_and_a_flat_score_still_render():
+    sig = Signals(0.5, np.zeros(40))  # 20s, shorter than --min
+    page = build_html(sig, Options(), candidates(sig, Options()), [], "short.mp4")
+    assert "no clips" in page and "<path" in page

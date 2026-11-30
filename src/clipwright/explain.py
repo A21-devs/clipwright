@@ -1,0 +1,217 @@
+"""--explain: a small HTML report of why clips were (or weren't) picked.
+
+One page, no scripts or external files, so it opens from disk and can be attached to an issue.
+Each signal the scorer uses gets a lane on a shared timeline:
+
+- score: the best candidate score for a clip starting at each second
+- loudness and motion (z-scores), speech (words per second)
+- scene cuts as ticks, --keywords hits as labelled marks
+
+The picked clips are shaded across every lane and listed with their score and reasons below.
+Long videos are binned down to at most MAX_POINTS points per lane, so a 3 hour VOD is still a
+page of a few hundred KB.
+"""
+
+from __future__ import annotations
+
+import html
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+import numpy.typing as npt
+
+from .segment import Clip, Options, Signals
+
+FloatArray = npt.NDArray[np.float64]
+
+MAX_POINTS = 1500
+WIDTH = 1000          # SVG user units, the page scales it to the window
+LANE_H = 70
+GAP = 14
+LABEL_W = 120
+
+
+@dataclass(frozen=True)
+class Lane:
+    name: str
+    values: FloatArray    # on the hop timeline
+    hop: float
+    note: str = ""
+
+
+def best_start_scores(cands: Sequence[Clip], duration: float) -> FloatArray:
+    """Highest candidate score per whole second of start time, NaN where no clip starts."""
+    out = np.full(max(1, math.ceil(duration)), np.nan)
+    for c in cands:
+        i = int(c.start)
+        if 0 <= i < len(out) and not (c.score <= out[i]):  # NaN compares False, so it's replaced
+            out[i] = c.score
+    return out
+
+
+def downsample(values: FloatArray, max_points: int = MAX_POINTS) -> FloatArray:
+    """At most max_points values, each the max of its bin, so short peaks survive."""
+    if len(values) <= max_points:
+        return values
+    edges = np.linspace(0, len(values), max_points + 1).astype(int)
+    out = np.empty(max_points)
+    for i in range(max_points):
+        chunk = values[edges[i]:edges[i + 1]]
+        out[i] = np.nan if np.all(np.isnan(chunk)) else np.nanmax(chunk)
+    return out
+
+
+def _x(t: float, duration: float) -> float:
+    return LABEL_W + (WIDTH - LABEL_W) * (t / duration if duration > 0 else 0.0)
+
+
+def _path(values: FloatArray, step: float, duration: float, y0: float) -> str:
+    """SVG path for a lane: scaled to the lane's own range, gaps (NaN) break the line."""
+    finite = values[np.isfinite(values)]
+    if len(finite) == 0:
+        return ""
+    lo, hi = float(finite.min()), float(finite.max())
+    span = hi - lo if hi - lo > 1e-9 else 1.0
+    parts: list[str] = []
+    pen_up = True
+    for i, v in enumerate(values):
+        if not math.isfinite(float(v)):
+            pen_up = True
+            continue
+        x = _x(i * step, duration)
+        y = y0 + LANE_H - 4 - (float(v) - lo) / span * (LANE_H - 8)
+        parts.append(f"{'M' if pen_up else 'L'}{x:.1f},{y:.1f}")
+        pen_up = False
+    return " ".join(parts)
+
+
+def _clock(t: float) -> str:
+    m, s = divmod(int(round(t)), 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    lines: list[str] = []
+    for word in text.split():
+        if lines and len(lines[-1]) + 1 + len(word) <= width:
+            lines[-1] += " " + word
+        else:
+            lines.append(word)
+    return lines
+
+
+def lanes(sig: Signals, cands: Sequence[Clip]) -> list[Lane]:
+    """`cands` is segment.candidates' list, the one the clips were picked from. Scoring every
+    window again here would double the cost of picking (about 3s on a 3 hour video)."""
+    duration = sig.duration
+    out = [Lane("score", best_start_scores(cands, duration), 1.0,
+                "best clip starting at each second")]
+    if np.any(sig.loudness):
+        out.append(Lane("loudness", np.asarray(sig.loudness, dtype=np.float64), sig.hop, "z-score"))
+    if sig.motion is not None and np.any(sig.motion):
+        out.append(Lane("motion", np.asarray(sig.motion, dtype=np.float64), sig.hop, "z-score"))
+    if sig.speech is not None:
+        out.append(Lane("speech", np.asarray(sig.speech, dtype=np.float64), sig.hop, "words per second"))
+    return out
+
+
+def build_html(sig: Signals, opt: Options, cands: Sequence[Clip], picked: Sequence[Clip], title: str) -> str:
+    """The report page. `cands` are all the scored windows (segment.candidates), `picked` the
+    clips that were rendered (in any order)."""
+    duration = sig.duration
+    rows = lanes(sig, cands)
+    # one extra lane for the cut ticks and keyword marks
+    height = (len(rows) + 1) * (LANE_H + GAP) + 30
+    svg: list[str] = [f'<svg viewBox="0 0 {WIDTH} {height}" role="img" '
+                      f'aria-label="signals over time with the picked clips shaded">']
+    clips = sorted(picked, key=lambda c: c.start)
+    # backgrounds and labels first, then the picks shaded over them, then the lines on top
+    for i, lane in enumerate([*rows, Lane("cuts", np.zeros(0), 1.0, f"{len(sig.cuts)} scene cuts")]):
+        y0 = i * (LANE_H + GAP)
+        svg.append(f'<rect class="lane" x="{LABEL_W}" y="{y0}" width="{WIDTH - LABEL_W}" height="{LANE_H}"/>')
+        svg.append(f'<text class="name" x="4" y="{y0 + 20}">{html.escape(lane.name)}</text>')
+        for k, line in enumerate(_wrap(lane.note, 20)):
+            svg.append(f'<text class="note" x="4" y="{y0 + 36 + 12 * k}">{html.escape(line)}</text>')
+    for n, c in enumerate(clips, 1):
+        x0, x1 = _x(c.start, duration), _x(c.end, duration)
+        svg.append(f'<rect class="pick" x="{x0:.1f}" y="0" width="{max(1.0, x1 - x0):.1f}" '
+                   f'height="{height - 30}"><title>clip {n}: {_clock(c.start)}-{_clock(c.end)}, '
+                   f'score {c.score:.2f}</title></rect>')
+        svg.append(f'<text class="num" x="{(x0 + x1) / 2:.1f}" y="{height - 34}">{n}</text>')
+    for i, lane in enumerate(rows):
+        values = downsample(lane.values)
+        step = lane.hop * len(lane.values) / len(values) if len(values) else lane.hop
+        d = _path(values, step, duration, i * (LANE_H + GAP))
+        if d:
+            svg.append(f'<path class="line l{i}" d="{d}"/>')
+    y0 = len(rows) * (LANE_H + GAP)
+    for t in sig.cuts:
+        x = _x(t, duration)
+        svg.append(f'<line class="cut" x1="{x:.1f}" x2="{x:.1f}" y1="{y0 + 4}" y2="{y0 + LANE_H / 2}"/>')
+    for t, phrase in sig.keywords:
+        x = _x(t, duration)
+        svg.append(f'<line class="kw" x1="{x:.1f}" x2="{x:.1f}" y1="{y0 + LANE_H / 2}" y2="{y0 + LANE_H - 4}">'
+                   f'<title>{_clock(t)} "{html.escape(phrase)}"</title></line>')
+    # time axis
+    ticks = 6
+    for k in range(ticks + 1):
+        t = duration * k / ticks
+        # the first and last labels are anchored inside the drawing so they aren't cut off
+        anchor = "start" if k == 0 else "end" if k == ticks else "middle"
+        svg.append(f'<text class="tick" text-anchor="{anchor}" x="{_x(t, duration):.1f}" '
+                   f'y="{height - 8}">{_clock(t)}</text>')
+    svg.append("</svg>")
+
+    items = "".join(
+        f"<li><b>{n}.</b> {_clock(c.start)} - {_clock(c.end)} ({c.duration:.0f}s), score {c.score:.2f}"
+        f"{': ' + html.escape(', '.join(c.reasons)) if c.reasons else ''}</li>"
+        for n, c in enumerate(clips, 1))
+    settings = (f"{opt.count} clips, {opt.min_len:g}-{opt.max_len:g}s, "
+                f"at least {opt.min_gap:g}s apart, {_clock(duration)} of video")
+    return _PAGE.format(title=html.escape(title), settings=html.escape(settings),
+                        svg="\n".join(svg), items=items or "<li>no clips</li>")
+
+
+_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clipwright: {title}</title>
+<style>
+:root {{ --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --lane: #f4f4f6; --pick: rgba(255, 196, 0, .28);
+         --cut: #8e8e93; --kw: #d70015; --l0: #0a66c2; --l1: #2e7d32; --l2: #8e24aa; --l3: #ef6c00; }}
+@media (prefers-color-scheme: dark) {{
+  :root {{ --bg: #161618; --fg: #f2f2f7; --muted: #98989d; --lane: #232326; --pick: rgba(255, 196, 0, .22);
+           --cut: #8e8e93; --kw: #ff6961; --l0: #64a8ff; --l1: #7bd389; --l2: #d39bff; --l3: #ffb454; }}
+}}
+body {{ background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; margin: 0 auto;
+        max-width: 1100px; padding: 16px; }}
+h1 {{ font-size: 20px; margin: 0 0 4px; word-break: break-all; }}
+p.settings {{ color: var(--muted); margin: 0 0 16px; }}
+svg {{ width: 100%; height: auto; display: block; }}
+.lane {{ fill: var(--lane); }}
+.pick {{ fill: var(--pick); }}
+.name {{ fill: var(--fg); font-size: 13px; font-weight: 600; }}
+.note, .tick {{ fill: var(--muted); font-size: 10px; }}
+.num {{ fill: var(--fg); font-size: 12px; font-weight: 700; text-anchor: middle; }}
+.line {{ fill: none; stroke-width: 1.2; }}
+.l0 {{ stroke: var(--l0); stroke-width: 1.6; }} .l1 {{ stroke: var(--l1); }}
+.l2 {{ stroke: var(--l2); }} .l3 {{ stroke: var(--l3); }}
+.cut {{ stroke: var(--cut); stroke-width: 1; }}
+.kw {{ stroke: var(--kw); stroke-width: 2; }}
+ol {{ padding-left: 0; list-style: none; }}
+</style>
+</head>
+<body>
+<h1>{title}</h1>
+<p class="settings">{settings}</p>
+{svg}
+<h2>Picked clips</h2>
+<ol>{items}</ol>
+</body>
+</html>
+"""
