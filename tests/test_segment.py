@@ -68,3 +68,45 @@ def test_unsorted_inputs_are_sorted():
     sig = Signals(0.5, flat(100), cuts=(30.0, 10.0, 20.0), boundaries=(50.0, 5.0))
     assert sig.cuts == (10.0, 20.0, 30.0) and sig.boundaries == (5.0, 50.0)
 
+
+
+def _every(step: float, until: float, start: float = 0.0) -> tuple[float, ...]:
+    return tuple(float(t) for t in np.arange(start, until, step))
+
+
+def test_cut_rate_is_per_minute_over_the_video():
+    assert Signals(0.5, flat(120), cuts=(10.0, 50.0, 90.0)).cut_rate == pytest.approx(1.5)
+    assert Signals(0.5, flat(0)).cut_rate == 0.0
+
+
+def test_busy_gameplay_still_tells_windows_apart():
+    # 7 cuts a minute everywhere (the #30 recording), and 200-240s cuts twice as often. The old
+    # absolute cap scored every window the same and picked the start of the video.
+    cuts = set(_every(60 / 7, 600)) | set(_every(60 / 14, 240, start=200))
+    sig = Signals(0.5, flat(600), cuts=tuple(cuts))
+    clip = find_clips(sig, Options(count=1, min_len=30, max_len=40))[0]
+    assert 200 <= (clip.start + clip.end) / 2 <= 240
+    assert "scene changes" in clip.reasons
+
+
+def test_steady_cut_rate_gives_no_bonus_or_reason():
+    sig = Signals(0.5, flat(600), cuts=_every(60 / 7, 600))
+    cands = candidates(sig, Options(min_len=30, max_len=30))
+    assert max(c.score for c in cands) - min(c.score for c in cands) < 0.05
+    assert not any("scene changes" in c.reasons for c in cands)
+
+
+def test_a_single_cut_in_a_long_video_is_capped():
+    # one cut in 10 minutes: the floor keeps it from being worth more than the usual bonus
+    quiet = Signals(0.5, flat(600), cuts=(300.0,))
+    best = max(candidates(quiet, Options(min_len=30, max_len=30)), key=lambda c: c.score)
+    assert 270 <= best.start <= 300 <= best.end
+    assert best.score <= 0.3 + 0.02
+
+
+def test_flicker_is_still_penalised():
+    cuts = set(_every(60 / 4, 600)) | set(_every(2.0, 340, start=300))  # 30/min for 40s
+    sig = Signals(0.5, flat(600), cuts=tuple(cuts))
+    by_start = {c.start: c for c in candidates(sig, Options(min_len=30, max_len=30))}
+    assert by_start[305.0].score < by_start[0.0].score
+    assert "scene changes" not in by_start[305.0].reasons
