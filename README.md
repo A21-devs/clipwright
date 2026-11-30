@@ -135,6 +135,10 @@ The slow part of a run is the analysis: decoding the audio, finding scene cuts a
 
 The file is tied to the video's size and modification time: re-export or trim the video and it's analyzed again. `--no-cache` ignores the file and doesn't write one (also `"cache": false` for `serve` and the MCP `make_clips` tool). Deleting it is always safe. If the video's folder is read-only the run still works, it just analyzes every time.
 
+## Why these clips?
+
+`--explain` writes `talk_explain.html` next to the clips: loudness, motion, speech and the scene cuts on one timeline, with the score of the best clip starting at each second above them and the picked clips shaded across all of it. It's one file with no scripts, so it opens straight from disk. Handy when a clip you expected isn't there, or a silent gameplay recording picks something odd. A run without `--explain` removes an old report from the same folder so it can't describe clips that were replaced.
+
 ## Let an AI help pick the clips (optional)
 
 ```bash
