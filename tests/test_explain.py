@@ -90,18 +90,15 @@ def test_long_videos_stay_small():
     assert len(page) < 600_000
 
 
-def test_the_score_lane_uses_the_given_candidates(monkeypatch):
-    import clipwright.segment as segment
-
-    def boom(*_a: object, **_k: object) -> None:
-        raise AssertionError("candidates scored again")
-
+def test_the_score_lane_uses_the_given_candidates():
+    # one hand-made window: if the report scored the signals itself there'd be ~1700 points
     sig = signals()
-    opt = Options(count=1)
-    cands = candidates(sig, opt)
-    monkeypatch.setattr(segment, "candidates", boom)
-    page = build_html(sig, opt, cands, pick(cands, opt), "x")
-    assert page.count('class="pick"') == 1
+    score = lanes(sig, [Clip(100.0, 130.0, 1.5)])[0]
+    assert score.name == "score"
+    assert np.count_nonzero(np.isfinite(score.values)) == 1 and score.values[100] == 1.5
+    page = build_html(sig, Options(count=1), [Clip(100.0, 130.0, 1.5)], [], "x")
+    first = re.search(r'<path class="line l0" d="([^"]*)"', page)
+    assert first is not None and first.group(1).count("M") == 1 and "L" not in first.group(1)
 
 
 def test_no_clips_and_a_flat_score_still_render():
