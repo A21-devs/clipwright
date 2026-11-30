@@ -5,6 +5,8 @@ and a few settings:
 
 - audio: the loudness curve for a given hop (and whether the track was silent)
 - cuts: scene cut times for a given threshold and fps
+- motion: how much the picture changes per frame (motion.py energy) at a given fps, found in
+  the same decode as the cuts
 - transcripts: whisper words per (model, language)
 
 It's tied to the video by size + modification time. If either changes, the whole file is
@@ -48,7 +50,7 @@ class AnalysisCache:
         self.source = source
         self.path = path or cache_path(source)
         self.data: dict[str, Any] = self._load() or self._empty()
-        # what this instance changed: "audio", "cuts", or ("transcripts", key)
+        # what this instance changed: "audio", "cuts", "motion", or ("transcripts", key)
         self._changed: set[str | tuple[str, str]] = set()
         # set after a save fails (read-only folder, full disk), later saves don't try again
         self.unwritable = False
@@ -110,6 +112,21 @@ class AnalysisCache:
     def put_cuts(self, threshold: float, fps: int, times: list[float]) -> None:
         self.data["cuts"] = {"key": self._cuts_key(threshold, fps), "times": list(times)}
         self._changed.add("cuts")
+
+    # --- motion ------------------------------------------------------------------------------
+
+    def get_motion(self, fps: int) -> list[float] | None:
+        m = self.data.get("motion")
+        if not isinstance(m, dict) or m.get("fps") != fps:
+            return None
+        try:
+            return [float(v) for v in m["energy"]]
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def put_motion(self, fps: int, energy: list[float]) -> None:
+        self.data["motion"] = {"fps": fps, "energy": [round(float(v), 2) for v in energy]}
+        self._changed.add("motion")
 
     # --- transcripts -------------------------------------------------------------------------
 

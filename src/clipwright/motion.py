@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+from array import array
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,6 +46,23 @@ class Motion:
         return len(self.columns) / self.fps
 
 
+
+def per_hop(energy_per_frame: npt.ArrayLike, fps: float, hop: float, n: int) -> npt.NDArray[np.float64]:
+    """Motion energy (Motion.energy, one value per frame at `fps`) averaged into `n` bins of `hop`
+    seconds, the timeline segment.Signals uses. Bins past the end of the motion are 0."""
+    energy = np.array(energy_per_frame, dtype=np.float64)
+    if len(energy) > 1:
+        energy[0] = energy[1]  # row 0 is the placeholder, not "nothing moved"
+    out = np.zeros(n, dtype=np.float64)
+    if len(energy) == 0 or n == 0:
+        return out
+    bins = (np.arange(len(energy)) / fps / hop).astype(np.int64)
+    keep = bins < n
+    sums = np.bincount(bins[keep], weights=energy[keep], minlength=n)
+    counts = np.bincount(bins[keep], minlength=n)
+    np.divide(sums, counts, out=out, where=counts > 0)
+    return out
+
 def small_size(width: int, height: int, target: int = 96) -> tuple[int, int]:
     """Downscaled size with the source aspect ratio, height rounded to an even number."""
     if width <= 0 or height <= 0:
@@ -62,8 +81,24 @@ def read_motion(path: Path, video_stream: int, width: int, height: int, start: f
         cmd += ["-t", f"{duration:.3f}"]
     cmd += ["-i", str(path), "-map", f"0:{video_stream}", "-an",
             "-vf", f"fps={fps:g},scale={w}:{h}:flags=area,format=gray", "-f", "rawvideo", "-"]
+    return read_pipe(cmd, w, h, fps, f"motion analysis failed for {path.name}")[0]
+
+
+def read_pipe(cmd: list[str], w: int, h: int, fps: float, error: str,
+              on_frame: Callable[[int], None] | None = None,
+              columns: bool = True) -> tuple[Motion, str]:
+    """Runs `cmd`, which must write w x h gray frames to stdout, and measures motion from them.
+    Returns the Motion and ffmpeg's stderr, for callers that parse it (scene scores).
+    on_frame(n) is called with the number of frames read so far, for progress. `error` starts
+    the RuntimeError message when ffmpeg fails.
+
+    columns=False keeps only each frame's mean, a one-column Motion with the same `energy`.
+    That's 4 bytes a frame instead of about 1 KB (57 MB for 3 hours at 5 fps), for callers that
+    don't need `focus`."""
     frame_bytes = w * h
+    width = w if columns else 1
     rows: list[FloatArray] = [np.zeros(w, dtype=np.float32)]
+    means = array("f", [0.0])  # columns=False: no array object per frame
     # stderr goes to a file: a broken input can print more than a pipe buffer holds, and nothing
     # reads stderr until stdout is done, which would deadlock
     with tempfile.TemporaryFile() as err:
@@ -71,6 +106,7 @@ def read_motion(path: Path, video_stream: int, width: int, height: int, start: f
         assert proc.stdout is not None
         prev: npt.NDArray[np.int16] | None = None
         finished = False
+        frames = 0
         try:
             while True:
                 buf = proc.stdout.read(frame_bytes)
@@ -78,8 +114,15 @@ def read_motion(path: Path, video_stream: int, width: int, height: int, start: f
                     break
                 cur = np.frombuffer(buf, dtype=np.uint8).reshape(h, w).astype(np.int16)
                 if prev is not None:
-                    rows.append(np.abs(cur - prev).mean(axis=0).astype(np.float32))
+                    diff = np.abs(cur - prev).mean(axis=0)
+                    if columns:
+                        rows.append(diff.astype(np.float32))
+                    else:
+                        means.append(float(diff.mean()))
                 prev = cur
+                frames += 1
+                if on_frame is not None:
+                    on_frame(frames)
             finished = True
         finally:
             # an exception mid-read (Ctrl+C, a failed job in `serve`) must not leave ffmpeg
@@ -88,13 +131,16 @@ def read_motion(path: Path, video_stream: int, width: int, height: int, start: f
             if not finished:
                 proc.kill()
             code = proc.wait()
+        err.seek(0)
+        stderr = err.read().decode(errors="replace")
         if code != 0:
-            err.seek(0)
-            tail = "\n".join(err.read().decode(errors="replace").strip().splitlines()[-5:])
-            raise RuntimeError(f"motion analysis failed for {path.name}:\n{tail}")
+            tail = "\n".join(stderr.strip().splitlines()[-5:])
+            raise RuntimeError(f"{error}:\n{tail}")
     if prev is None:  # no frames at all (e.g. start past the end)
-        return Motion(fps, np.zeros((0, w), dtype=np.float32))
-    return Motion(fps, np.vstack(rows))
+        return Motion(fps, np.zeros((0, width), dtype=np.float32)), stderr
+    if not columns:
+        return Motion(fps, np.frombuffer(means, dtype=np.float32).reshape(-1, 1).copy()), stderr
+    return Motion(fps, np.vstack(rows)), stderr
 
 
 def focus(motion: Motion, window: float = 1.0, still: float = STILL) -> FloatArray:

@@ -22,6 +22,7 @@ from . import (
     copywriting,
     jumpcut,
     keywords,
+    motion,
     platforms,
     scenes,
     segment,
@@ -110,15 +111,20 @@ def analyze(info: MediaInfo, job: Job, log: Log,
     progress("audio", 1.0)
     progress("scenes", 0.0)
     cached_cuts = store.get_cuts(scenes.THRESHOLD, scenes.FPS) if store else None
-    if cached_cuts is not None:
-        log("scene cuts from the analysis cache")
-        cuts = cached_cuts
+    cached_motion = store.get_motion(scenes.FPS) if store else None
+    if cached_cuts is not None and cached_motion is not None:
+        log("scene cuts and motion from the analysis cache")
+        cuts, energy = cached_cuts, cached_motion
     else:
-        log("finding scene cuts")
-        cuts = scenes.detect_cuts(info.path, info.video_stream, duration=info.duration,
-                                    on_progress=lambda f: progress("scenes", f))
+        # a cache from before motion was measured has the cuts but not the motion. Both come
+        # from one decode, so it's the same cost to find the cuts again.
+        log("finding scene cuts and motion")
+        cuts, moved = scenes.scan(info.path, info.video_stream, info.width, info.height,
+                                  duration=info.duration, on_progress=lambda f: progress("scenes", f))
+        energy = moved.energy.tolist()
         if store:
             store.put_cuts(scenes.THRESHOLD, scenes.FPS, cuts)
+            store.put_motion(scenes.FPS, energy)
     progress("scenes", 1.0)
     # saved before whisper, so a crash or Ctrl+C while transcribing doesn't lose the slow decode
     _save_cache(store, log)
@@ -171,6 +177,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         cuts=tuple(cuts),
         boundaries=tuple(boundaries),
         keywords=tuple(hits),
+        motion=motion.per_hop(energy, scenes.FPS, job.hop, len(db)),
     )
     log(f"analysis done in {time.perf_counter() - t:.1f}s ({len(cuts)} cuts, {len(words)} words)")
     return sig, words
