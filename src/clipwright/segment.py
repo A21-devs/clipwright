@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import numpy.typing as npt
 
+from .audio import zscore
+
 FloatArray = npt.NDArray[np.float64]
 
 
@@ -159,11 +161,7 @@ def motion_signal(energy: FloatArray) -> FloatArray:
     """Per-hop motion energy (motion.per_hop) as a score signal. Frame differences are heavy
     tailed: a still screen is ~0, normal play a few units, and a cut or a flash 50+ for a frame.
     log1p squashes the spikes before z-scoring, so one cut doesn't set the scale for the rest."""
-    x = np.log1p(np.clip(np.asarray(energy, dtype=np.float64), 0, None))
-    if len(x) == 0:
-        return x
-    std = float(np.std(x))
-    return (x - float(np.mean(x))) / std if std > 1e-9 else np.zeros_like(x)
+    return zscore(np.log1p(np.clip(np.asarray(energy, dtype=np.float64), 0, None)))
 
 
 def _snap(t: float, points: tuple[float, ...], limit: float) -> float:
