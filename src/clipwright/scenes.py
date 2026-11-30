@@ -41,7 +41,8 @@ def parse_scores(stderr: str, threshold: float) -> list[float]:
 def scan(path: Path, video_stream: int, width: int, height: int, threshold: float = THRESHOLD,
          fps: int = FPS, duration: float = 0.0,
          on_progress: ffprogress.Fraction | None = None) -> tuple[list[float], Motion]:
-    """Scene cuts and the whole video's Motion at `fps`, from one decode.
+    """Scene cuts and the whole video's motion at `fps`, from one decode. The Motion has one
+    column (the per-frame mean, see motion.read_pipe), so `energy` works and `focus` doesn't.
 
     Decoding is the slow part of both, so the 5 fps stream is split. One branch goes through the
     scene score: every frame passes select (which only computes the score) and the metadata
@@ -67,5 +68,6 @@ def scan(path: Path, video_stream: int, width: int, height: int, threshold: floa
         def report(n: int) -> None:
             if n % step == 0:
                 on_progress(min(1.0, n / expected))
-    motion, stderr = read_pipe(cmd, w, h, float(fps), f"scene detection failed for {path.name}", report)
+    motion, stderr = read_pipe(cmd, w, h, float(fps), f"scene detection failed for {path.name}", report,
+                               columns=False)
     return parse_scores(stderr, threshold), motion

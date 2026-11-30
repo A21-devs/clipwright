@@ -61,7 +61,7 @@ def test_scan_finds_cuts_and_motion_in_one_run(tmp_path: Path, monkeypatch: pyte
     cuts, moved = scenes.scan(video, 0, 160, 90, duration=6.0, on_progress=seen.append)
     assert len(runs) == 1
     assert [round(c) for c in cuts] == [2, 4]
-    assert moved.fps == 5 and moved.columns.shape == (30, 96)
+    assert moved.fps == 5 and moved.columns.shape == (30, 1)
     energy = moved.energy
     # the box only moves in the black part, the white parts are still apart from the two cuts
     assert energy[11:19].mean() > 0.5
@@ -80,7 +80,8 @@ def test_scan_matches_read_motion_and_works_without_a_duration(tmp_path: Path):
     cuts, moved = scenes.scan(video, 0, 160, 90, on_progress=seen.append)
     assert [round(c) for c in cuts] == [2, 4] and seen == []
     alone = motion.read_motion(video, 0, 160, 90, fps=5)
-    assert np.allclose(moved.columns, alone.columns)
+    assert alone.columns.shape == (30, 96)
+    assert np.allclose(moved.energy, alone.energy, atol=1e-5)
 
 
 @pytest.mark.ffmpeg

@@ -84,13 +84,19 @@ def read_motion(path: Path, video_stream: int, width: int, height: int, start: f
 
 
 def read_pipe(cmd: list[str], w: int, h: int, fps: float, error: str,
-              on_frame: Callable[[int], None] | None = None) -> tuple[Motion, str]:
+              on_frame: Callable[[int], None] | None = None,
+              columns: bool = True) -> tuple[Motion, str]:
     """Runs `cmd`, which must write w x h gray frames to stdout, and measures motion from them.
     Returns the Motion and ffmpeg's stderr, for callers that parse it (scene scores).
     on_frame(n) is called with the number of frames read so far, for progress. `error` starts
-    the RuntimeError message when ffmpeg fails."""
+    the RuntimeError message when ffmpeg fails.
+
+    columns=False keeps only each frame's mean, a one-column Motion with the same `energy`.
+    For a whole video that's 4 bytes a frame instead of about 1 KB (57 MB for 3 hours at 5 fps),
+    when nothing needs `focus`."""
     frame_bytes = w * h
-    rows: list[FloatArray] = [np.zeros(w, dtype=np.float32)]
+    width = w if columns else 1
+    rows: list[FloatArray] = [np.zeros(width, dtype=np.float32)]
     # stderr goes to a file: a broken input can print more than a pipe buffer holds, and nothing
     # reads stderr until stdout is done, which would deadlock
     with tempfile.TemporaryFile() as err:
@@ -106,7 +112,8 @@ def read_pipe(cmd: list[str], w: int, h: int, fps: float, error: str,
                     break
                 cur = np.frombuffer(buf, dtype=np.uint8).reshape(h, w).astype(np.int16)
                 if prev is not None:
-                    rows.append(np.abs(cur - prev).mean(axis=0).astype(np.float32))
+                    diff = np.abs(cur - prev).mean(axis=0)
+                    rows.append((diff if columns else diff.mean(keepdims=True)).astype(np.float32))
                 prev = cur
                 frames += 1
                 if on_frame is not None:
@@ -125,7 +132,7 @@ def read_pipe(cmd: list[str], w: int, h: int, fps: float, error: str,
             tail = "\n".join(stderr.strip().splitlines()[-5:])
             raise RuntimeError(f"{error}:\n{tail}")
     if prev is None:  # no frames at all (e.g. start past the end)
-        return Motion(fps, np.zeros((0, w), dtype=np.float32)), stderr
+        return Motion(fps, np.zeros((0, width), dtype=np.float32)), stderr
     return Motion(fps, np.vstack(rows)), stderr
 
 
