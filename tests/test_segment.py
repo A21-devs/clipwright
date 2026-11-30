@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from clipwright.segment import Clip, Options, Signals, candidates, find_clips, pick
+from clipwright.segment import Clip, Options, Signals, candidates, find_clips, motion_signal, pick
 
 
 def flat(seconds: float, hop: float = 0.5) -> np.ndarray:
@@ -119,3 +119,37 @@ def test_short_windows_dont_win_on_a_few_cuts():
     sig = Signals(0.5, flat(600), cuts=tuple(cuts))
     by_len = {c.duration: c for c in candidates(sig, Options(min_len=20, max_len=40)) if c.start == 98.0}
     assert by_len[40.0].score >= by_len[20.0].score
+
+
+
+def test_motion_signal_squashes_spikes():
+    # mostly still, normal movement in the middle, one cut-sized spike
+    energy = np.zeros(200)
+    energy[80:120] = 4.0
+    energy[10] = 90.0
+    z = motion_signal(energy)
+    assert z[80:120].min() > 1.0  # the moving part still stands out
+    assert z[10] < 4 * z[100]     # and a spike 22x the movement isn't worth 22x of it
+    assert motion_signal(np.full(50, 3.0)).tolist() == [0.0] * 50
+    assert motion_signal(np.zeros(0)).size == 0
+
+
+def test_silent_video_picks_where_things_move():
+    # silent track and no cuts: every window used to tie and the picker took the start
+    energy = np.zeros(1200)
+    energy[700:780] = 6.0  # 350-390s is the action
+    sig = Signals(0.5, flat(600), motion=motion_signal(energy))
+    clip = find_clips(sig, Options(count=1, min_len=30, max_len=40))[0]
+    assert clip.start <= 360 and clip.end >= 380
+    assert "lots of movement" in clip.reasons
+
+
+def test_loudness_outranks_the_same_amount_of_motion():
+    loud = flat(600)
+    loud[200:260] = 2.0       # 100-130s loud
+    energy = np.zeros(1200)
+    energy[800:860] = 6.0     # 400-430s moving
+    z = motion_signal(energy)
+    sig = Signals(0.5, loud, motion=z)
+    clip = find_clips(sig, Options(count=1, min_len=30, max_len=30))[0]
+    assert 90 <= clip.start <= 110

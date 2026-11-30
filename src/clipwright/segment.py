@@ -7,10 +7,10 @@ Signals, all on a timeline of `hop` seconds:
 - speech: words per second from the transcript (0 if no transcript)
 - cuts: scene cut timestamps (scored by density relative to the whole video's cut rate)
 - keywords: when and which --keywords phrases were said
-- motion: how much the picture changes (motion.py energy, 0-255), not scored yet
+- motion: how much the picture changes, z-scored like loudness (see motion_signal)
 
 A window's score rewards sustained energy, a strong peak (something happens), talking,
-and a good first few seconds (the hook). Clips are then snapped to quiet moments or
+movement on screen, and a good first few seconds (the hook). Clips are then snapped to quiet moments or
 sentence ends so they don't start or stop mid-word, and picked greedily without overlap.
 """
 
@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import numpy.typing as npt
+
+from .audio import zscore
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -46,7 +48,7 @@ class Signals:
     boundaries: tuple[float, ...] = ()  # good cut points: silence midpoints, sentence ends
     # --keywords hits: (time the phrase starts, phrase), see keywords.find
     keywords: tuple[tuple[float, str], ...] = ()
-    # mean absolute frame difference per hop (motion.per_hop), None when it wasn't measured
+    # z-scored motion per hop (motion_signal), None when it wasn't measured
     motion: FloatArray | None = None
 
     @property
@@ -83,6 +85,11 @@ KEYWORD_WEIGHT = 2.5
 KEYWORD_CAP = 3
 KEYWORD_TAIL = 1.0  # seconds at the end of a window where a hit doesn't count
 
+# Motion counts less than loudness: with sound, a stretch two standard deviations louder still
+# beats one moving that much more. With a silent track (Roblox's recorder) it's what decides.
+MOTION_WEIGHT = 0.4
+MOTION_HEAD_WEIGHT = 0.2
+
 # Scene cuts: the bonus grows from 0 at the video's average cut rate to CUT_WEIGHT at CUT_FULL
 # times it. On real gameplay recordings (6-7 cuts/min) about 1 in 10 windows cuts at twice the
 # average and 1 in 100 at three times. The floor keeps a video with one or two cuts in an hour
@@ -117,6 +124,12 @@ def _window_score(sig: Signals, a: int, b: int, hook: int,
         score += 0.5 * min(talk, 3.0)
         if talk > 1.5:
             reasons.append("lots of talking")
+    if sig.motion is not None:
+        moving = float(np.mean(sig.motion[a:b])) if b > a else 0.0
+        start = float(np.mean(sig.motion[a:a + hook])) if hook > 0 else 0.0
+        score += MOTION_WEIGHT * moving + MOTION_HEAD_WEIGHT * start
+        if moving > 0.8:
+            reasons.append("lots of movement")
     t0, t1 = a * sig.hop, b * sig.hop
     n_cuts = bisect_left(sig.cuts, t1) - bisect_left(sig.cuts, t0)
     if n_cuts:
@@ -142,6 +155,13 @@ def _window_score(sig: Signals, a: int, b: int, hook: int,
             said = list(dict.fromkeys(p for _, p in hits))
             reasons.append("said " + ", ".join(f'"{p}"' for p in said))
     return score, reasons
+
+
+def motion_signal(energy: FloatArray) -> FloatArray:
+    """Per-hop motion energy (motion.per_hop) as a score signal. Frame differences are heavy
+    tailed: a still screen is ~0, normal play a few units, and a cut or a flash 50+ for a frame.
+    log1p squashes the spikes before z-scoring, so one cut doesn't set the scale for the rest."""
+    return zscore(np.log1p(np.clip(np.asarray(energy, dtype=np.float64), 0, None)))
 
 
 def _snap(t: float, points: tuple[float, ...], limit: float) -> float:
