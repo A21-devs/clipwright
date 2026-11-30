@@ -326,15 +326,6 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     removed = remove_stale_clips(out_dir, stem, keep=len(clips))
     if removed:
         log(f"removed {removed} clip file(s) left over from an earlier run")
-    report_path = out_dir / f"{stem}_explain.html"
-    report: str | None = None
-    if job.explain:
-        report_path.write_text(explain.build_html(sig, job.clips, cands, clips, info.path.name), encoding="utf-8")
-        report = report_path.name
-        log(f"wrote {report}")
-    else:
-        # one from an earlier --explain run would describe clips that aren't there anymore
-        report_path.unlink(missing_ok=True)
     words_file = None
     if words:
         words_file = f"{stem}_words.json"
@@ -378,6 +369,19 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
             entry["hook"] = hook
         results.append(entry)
         progress("render", i / len(clips))
+
+    # after the renders, so it shows the lengths after --jumpcut like the log and manifest do
+    report_path = out_dir / f"{stem}_explain.html"
+    report: str | None = None
+    if job.explain:
+        page = explain.build_html(sig, job.clips, cands, clips, info.path.name,
+                                  lengths=[float(r["length"]) for r in results])
+        report_path.write_text(page, encoding="utf-8")
+        report = report_path.name
+        log(f"wrote {report}")
+    else:
+        # one from an earlier --explain run would describe clips that aren't there anymore
+        report_path.unlink(missing_ok=True)
 
     manifest = out_dir / "manifest.json"
     _write_manifest(manifest, {"source": str(info.path), "duration": info.duration, "platform": job.platform,

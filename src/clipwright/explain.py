@@ -93,6 +93,12 @@ def _clock(t: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def _length(span: float, rendered: float) -> str:
+    if span - rendered > 0.5:
+        return f"{rendered:.0f}s after cutting pauses, {span:.0f}s range"
+    return f"{span:.0f}s"
+
+
 def _wrap(text: str, width: int) -> list[str]:
     lines: list[str] = []
     for word in text.split():
@@ -118,16 +124,20 @@ def lanes(sig: Signals, cands: Sequence[Clip]) -> list[Lane]:
     return out
 
 
-def build_html(sig: Signals, opt: Options, cands: Sequence[Clip], picked: Sequence[Clip], title: str) -> str:
+def build_html(sig: Signals, opt: Options, cands: Sequence[Clip], picked: Sequence[Clip], title: str,
+               lengths: Sequence[float] | None = None) -> str:
     """The report page. `cands` are all the scored windows (segment.candidates), `picked` the
-    clips that were rendered (in any order)."""
+    clips that were rendered (in any order). `lengths` are the rendered lengths in the same order
+    as `picked`, when they differ from the ranges (--jumpcut)."""
     duration = sig.duration
     rows = lanes(sig, cands)
     # one extra lane for the cut ticks and keyword marks
     height = (len(rows) + 1) * (LANE_H + GAP) + 30
     svg: list[str] = [f'<svg viewBox="0 0 {WIDTH} {height}" role="img" '
                       f'aria-label="signals over time with the picked clips shaded">']
-    clips = sorted(picked, key=lambda c: c.start)
+    order = sorted(range(len(picked)), key=lambda i: picked[i].start)
+    clips = [picked[i] for i in order]
+    rendered = [lengths[i] for i in order] if lengths is not None else [c.duration for c in clips]
     # backgrounds and labels first, then the picks shaded over them, then the lines on top
     for i, lane in enumerate([*rows, Lane("cuts", np.zeros(0), 1.0, f"{len(sig.cuts)} scene cuts")]):
         y0 = i * (LANE_H + GAP)
@@ -166,9 +176,9 @@ def build_html(sig: Signals, opt: Options, cands: Sequence[Clip], picked: Sequen
     svg.append("</svg>")
 
     items = "".join(
-        f"<li><b>{n}.</b> {_clock(c.start)} - {_clock(c.end)} ({c.duration:.0f}s), score {c.score:.2f}"
-        f"{': ' + html.escape(', '.join(c.reasons)) if c.reasons else ''}</li>"
-        for n, c in enumerate(clips, 1))
+        f"<li><b>{n}.</b> {_clock(c.start)} - {_clock(c.end)} ({_length(c.duration, length)}), "
+        f"score {c.score:.2f}{': ' + html.escape(', '.join(c.reasons)) if c.reasons else ''}</li>"
+        for n, (c, length) in enumerate(zip(clips, rendered, strict=True), 1))
     settings = (f"{opt.count} clips, {opt.min_len:g}-{opt.max_len:g}s, "
                 f"at least {opt.min_gap:g}s apart, {_clock(duration)} of video")
     return _PAGE.format(title=html.escape(title), settings=html.escape(settings),
