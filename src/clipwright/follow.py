@@ -90,7 +90,7 @@ def _drop_cut_windows(focus: FloatArray, step: float, cuts: Sequence[float]) -> 
     """focus with NaN for each window that has a cut strictly inside it. That window's motion is
     part one shot, part the other, plus the cut frame where every pixel changes, so its position
     is somewhere between the two. A short shot has nothing to median it away with."""
-    out = np.array(focus, dtype=np.float64)
+    out = np.array(focus, dtype=np.float32)
     for c in cuts:
         i = math.floor(c / step)
         if 0 <= i < len(out) and c - i * step > 1e-6 and (i + 1) * step - c > 1e-6:
