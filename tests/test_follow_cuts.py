@@ -1,0 +1,144 @@
+"""--layout follow reframes on the source's scene cuts, through run() and re-renders (#53)."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from clipwright import cache, pipeline, scenes
+from clipwright.pipeline import Job, rerender_clip, run
+from clipwright.render import RenderOptions, clip_cuts
+from clipwright.segment import Options
+
+
+def test_clip_cuts_are_on_the_clips_clock():
+    assert clip_cuts([3.0, 12.5, 30.0, 47.25, 80.0], 10.0, 50.0) == [2.5, 20.0, 37.25]
+    # a cut on the clip's first or last frame isn't inside it
+    assert clip_cuts([10.0, 50.0], 10.0, 50.0) == []
+    assert clip_cuts([], 0.0, 10.0) == []
+
+
+def _box_cut_video(path: Path, cut: float = 5.0, seconds: int = 12, fps: int = 30) -> None:
+    """1280x720: bars with a white box moving around the left, hard cut at `cut` to a brown
+    background with the box on the right."""
+    graph = (f"[0:v]format=yuv420p[a];[1:v]format=yuv420p[b];[a][b]blend=all_expr='if(lt(T,{cut}),A,B)'[bg];"
+             f"[bg][2:v]overlay=x='if(lt(t,{cut}),200+80*sin(t*5),1000+80*sin(t*5))':y='300+80*cos(t*4)'")
+    subprocess.run(["ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", f"smptehdbars=s=1280x720:r={fps}:d={seconds}",
+                    "-f", "lavfi", "-i", f"color=c=0x604020:s=1280x720:r={fps}:d={seconds}",
+                    "-f", "lavfi", "-i", f"color=c=white:s=100x100:r={fps}:d={seconds}",
+                    "-f", "lavfi", "-i", f"sine=f=300:d={seconds}",
+                    "-filter_complex", graph, "-map", "3:a",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-shortest", str(path)], check=True)
+
+
+def _box_frames(clip: Path, t0: float, t1: float) -> tuple[int, int]:
+    """How many frames in [t0, t1) of the clip show the white box, and how many there are."""
+    out = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t0}", "-t", f"{t1 - t0}", "-i", str(clip),
+                          "-vf", "scale=108:192,format=gray", "-f", "rawvideo", "-"],
+                         capture_output=True, check=True).stdout
+    frames = np.frombuffer(out, np.uint8).reshape(-1, 192, 108)
+    return sum(float((f > 245).mean()) > 0.01 for f in frames), len(frames)
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_follow_clip_is_framed_on_the_box_right_after_the_cut(tmp_path: Path):
+    src = tmp_path / "box.mp4"
+    _box_cut_video(src)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=1, min_len=10, max_len=12),
+              render=RenderOptions(layout="follow", encoder="libx264", normalize_audio=False), captions=False)
+    manifest = json.loads(run(job, log=lambda _m: None).read_text())
+    clip = manifest["clips"][0]
+    cut = 5.0 - clip["start"]
+    seen, total = _box_frames(tmp_path / "out" / clip["file"], cut + 0.05, cut + 3.0)
+    # panning at 0.12 widths/s the box was out of frame for most of these 3 seconds
+    assert seen == total
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_rerender_takes_the_cuts_from_the_analysis_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    src = tmp_path / "box.mp4"
+    _box_cut_video(src)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=1, min_len=10, max_len=12),
+              render=RenderOptions(layout="follow", encoder="libx264", normalize_audio=False), captions=False)
+    manifest = run(job, log=lambda _m: None)
+    assert cache.AnalysisCache(src).get_cuts(scenes.THRESHOLD, scenes.FPS) == [5.0]
+    seen: list[list[float]] = []
+    real = pipeline.render
+
+    def spy(*a, **k):
+        seen.append(list(k.get("cuts", ())))
+        return real(*a, **k)
+
+    monkeypatch.setattr(pipeline, "render", spy)
+    rerender_clip(manifest, 1, 1.0, 11.0, log=lambda _m: None)
+    assert seen == [[5.0]]
+    clip = json.loads(manifest.read_text())["clips"][0]
+    hit, total = _box_frames(tmp_path / "out" / clip["file"], 4.05, 7.0)
+    assert hit == total
+
+
+def test_rerender_without_a_cache_has_no_cuts(tmp_path: Path):
+    src = tmp_path / "v.mp4"
+    src.write_bytes(b"not a video")
+    assert pipeline._saved_cuts(src) == []
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+@pytest.mark.parametrize("cut", [5.0, 5.0333, 5.4])
+def test_refine_puts_the_cut_between_the_right_frames(tmp_path: Path, cut: float):
+    src = tmp_path / "box.mp4"
+    _box_cut_video(src, cut=cut)
+    found = scenes.scan(src, 0, 1280, 720, duration=12)[0]
+    assert len(found) == 1 and abs(found[0] - cut) <= 0.1 + 1e-6  # on the 0.2s grid
+    exact = scenes.refine(src, 0, found[0], 30.0)
+    first_new = round(cut * 30) / 30  # first frame of the new shot
+    assert exact == pytest.approx(first_new - 1 / 60, abs=0.002)
+
+
+def test_refine_keeps_the_time_when_nothing_scores(tmp_path: Path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    src = tmp_path / "still.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=30:d=3",
+                    "-c:v", "libx264", "-preset", "ultrafast", str(src)], check=True)
+    assert scenes.refine(src, 0, 1.4, 30.0) == 1.4
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_reframe_and_cut_are_the_same_frame(tmp_path: Path):
+    # cut between two 5 fps samples: the scan says 5.0, the picture changes at 5.033
+    src = tmp_path / "box.mp4"
+    _box_cut_video(src, cut=5.0333)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=1, min_len=10, max_len=12),
+              render=RenderOptions(layout="follow", encoder="libx264", normalize_audio=False), captions=False)
+    clip = json.loads(run(job, log=lambda _m: None).read_text())["clips"][0]
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(tmp_path / "out" / clip["file"]),
+                          "-vf", "scale=108:192,format=gray", "-f", "rawvideo", "-"],
+                         capture_output=True, check=True).stdout
+    frames = np.frombuffer(raw, np.uint8).reshape(-1, 192, 108).astype(float)
+    jumps = [i for i in range(1, len(frames)) if np.abs(frames[i] - frames[i - 1]).mean() > 30]
+    assert len(jumps) == 1  # was 2: the reframe one frame before the cut, then the cut
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_refine_uses_the_real_frame_times_on_variable_frame_rate(tmp_path: Path):
+    # 60 fps source keeping every 3rd frame plus the two around the cut: the average rate is about
+    # 20 fps, but the last old frame is only 1/60 s before the first new one
+    cfr = tmp_path / "cfr.mp4"
+    _box_cut_video(cfr, cut=301 / 60, fps=60)
+    src = tmp_path / "vfr.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(cfr), "-vf",
+                    r"select='not(mod(n\,3))+eq(n\,300)+eq(n\,301)'", "-fps_mode", "passthrough",
+                    "-an", "-c:v", "libx264", "-preset", "ultrafast", str(src)], check=True)
+    exact = scenes.refine(src, 0, 5.0, fps=20.0)
+    assert 5.0 < exact < 301 / 60  # between frame 300 (old shot) and 301 (new shot)

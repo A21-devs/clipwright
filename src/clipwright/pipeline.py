@@ -8,7 +8,7 @@ import re
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -248,11 +248,11 @@ def _clip_share(progress: Progress, done: int, total: int) -> Callable[[float], 
 def _render_one(info: MediaInfo, words: list[transcribe.Word], start: float, end: float, out_dir: Path,
                 base: str, opts: RenderOptions, suffix: str = "", log: Log = print,
                 hook: str | None = None, on_progress: Callable[[float], None] | None = None,
-                keep: jumpcut.Ranges | None | Literal["plan"] = "plan") -> Rendered:
+                keep: jumpcut.Ranges | None | Literal["plan"] = "plan", cuts: Sequence[float] = ()) -> Rendered:
     """Writes <base><suffix>.ass (if there are words or a hook title) and .srt (if any words are in
     this clip), renders <base><suffix>.mp4 and renders its cover <base><suffix>.jpg. on_progress
     gets the fraction of the encode done. `keep` is the --jumpcut plan when the caller already
-    made one ("plan": make it here)."""
+    made one ("plan": make it here). `cuts` are the source's scene cut times, for the follow layout."""
     name = f"{base}{suffix}.mp4"
     if keep == "plan":
         keep = plan_cuts(info, start, end) if opts.jumpcut else None
@@ -272,7 +272,8 @@ def _render_one(info: MediaInfo, words: list[transcribe.Word], start: float, end
         if srt_text:  # a 0-byte .srt gets rejected on upload, no file is better
             srt = f"{base}{suffix}.srt"
             (out_dir / srt).write_text(srt_text, encoding="utf-8")
-    crop_x = render(info, start, end, out_dir / name, opts, sub, workdir=out_dir, keep=keep, on_progress=on_progress)
+    crop_x = render(info, start, end, out_dir / name, opts, sub, workdir=out_dir, keep=keep, on_progress=on_progress,
+                    cuts=cuts)
     cover = f"{base}{suffix}.jpg"
     thumb: str | None = cover
     try:
@@ -369,7 +370,8 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
         if job.render.hook:
             hook = str(post["title"]) if post else hook_text(words, clip.start, clip.end)
         r = _render_one(info, words, clip.start, clip.end, out_dir, f"{stem}_clip{i:02d}", job.render, log=log,
-                        hook=hook, on_progress=_clip_share(progress, i - 1, len(clips)), keep=keep)
+                        hook=hook, on_progress=_clip_share(progress, i - 1, len(clips)), keep=keep,
+                        cuts=sig.cuts)
         name = r.file
         # round once, so the log and the review page (which reads the manifest) show the same number
         length = round(r.length, 2)
@@ -474,7 +476,7 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
     log(f"re-rendering {entry['file']}: {start:.1f}s - {end:.1f}s, {opts.layout} layout")
     try:
         r = _render_one(info, words, start, end, out_dir, base, opts, suffix=".tmp", log=log,
-                        hook=entry.get("hook") if opts.hook else None)
+                        hook=entry.get("hook") if opts.hook else None, cuts=_saved_cuts(source))
     except BaseException:
         for leftover in (f"{base}.tmp.mp4", f"{base}.tmp.ass", f"{base}.tmp.srt", f"{base}.tmp.jpg"):
             (out_dir / leftover).unlink(missing_ok=True)
@@ -495,6 +497,15 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
         entry["layout"] = layout
     _write_manifest(manifest, data)
     return dict(entry)
+
+
+def _saved_cuts(source: Path) -> list[float]:
+    """The source's scene cuts from its analysis cache, for re-renders (they have no Signals).
+    None saved (a --no-cache run, or the cache was deleted): no cuts, the camera pans as before."""
+    try:
+        return cache.AnalysisCache(source).get_cuts(scenes.THRESHOLD, scenes.FPS) or []
+    except OSError:
+        return []
 
 
 def mark_clip(manifest: Path, n: int, keep: bool | None) -> dict[str, Any]:
