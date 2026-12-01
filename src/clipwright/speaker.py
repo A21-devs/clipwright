@@ -294,8 +294,8 @@ def speaker_path(faces: Faces, window: float, step: float = 1.0, min_shot: float
             new = pick(faces, people, at, shot_end(at), stay=cur)
             if new is not None and new != cur:
                 keys += [(at, centre(cur)), (at, centre(new))]
-                cur = new
-            last_cut = at
+                cur, last_cut = new, at
+            # no speaker decision in this window either way: its scores mix two shots
             continue
         if k is None or k == cur or t - last_cut < min_shot:
             continue

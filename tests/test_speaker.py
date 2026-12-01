@@ -260,3 +260,12 @@ def test_false_cut_in_a_pause_stays_on_the_same_person():
         frames += [[_face(0.25, 15.0 if who == "L" else 0.3, 0.15), _face(0.75, 0.3, 0.25)]] * 5
     f = Faces(5.0, frames)
     assert speaker_path(f, window=0.32, cuts=[6.4]) == speaker_path(f, window=0.32) == [(0.0, 0.25), (15.0, 0.25)]
+
+
+def test_cut_that_keeps_the_person_doesnt_delay_the_next_speaker_cut():
+    frames = []
+    for who in "LLLLLLLLLRRRRRRR":
+        frames += [[_face(0.25, 15.0 if who == "L" else 0.3), _face(0.75, 15.0 if who == "R" else 0.3)]] * 5
+    f = Faces(5.0, frames)
+    # a flash at 8.0 used to restart min_shot and push R's shot from 9.0 to 10.0
+    assert speaker_path(f, window=0.32, cuts=[8.0]) == speaker_path(f, window=0.32)
