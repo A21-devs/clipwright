@@ -22,6 +22,15 @@ MIN_SILENCE = 0.5    # pauses shorter than this are part of normal speech rhythm
 PAD = 0.1            # audio kept on each side of a cut so words aren't clipped
 MIN_KEEP = 0.2       # a kept piece shorter than this is a click or a breath, drop it
 RANGE_DB = 25.0      # "silent" = this far below the clip's loud parts
+SPEECH_OVER_FLOOR = 6.0  # windows this far over the noise floor are the ones that set the speech level
+MIN_SPLIT_DB = 8.0   # speech needs to stand this far over the floor before the floor is used at all
+FLOOR_MARGIN = 3.0   # the fixed RANGE_DB threshold is fine as long as it's this far over the floor
+SPLIT = 0.4          # with a raised floor, cut below floor + SPLIT * (speech - floor)
+
+
+def noise_floor(db: npt.NDArray[np.float64]) -> float:
+    """The clip's background level: its quietest 10% of windows, digital silence included."""
+    return float(np.percentile(db, 10))
 
 
 def dead_air_threshold(db: npt.NDArray[np.float64]) -> float:
@@ -31,15 +40,28 @@ def dead_air_threshold(db: npt.NDArray[np.float64]) -> float:
     (audio.quiet_threshold) always finds "silence" even in a clip with constant game sound.
     25 dB under the loud parts (90th percentile) catches real pauses and leaves music alone.
 
-    The percentile only looks at windows above the digital-silence clamp, otherwise a clip that's
-    mostly waiting with a few seconds of talk gets the silence level as its "loud" level. The
-    result stays above the clamp, since silences() needs windows strictly below it.
+    That fixed 25 dB fails when the pauses aren't quiet enough: speech over a noise floor 14 dB
+    down never gets 25 dB under itself. So the noise floor is measured too, and when the fixed
+    threshold would sit under it (or barely over it) the threshold goes between the two instead.
+    That only happens when the speech stands at least MIN_SPLIT_DB over the floor, so a clip of
+    steady music with small dips still has no dead air.
+
+    The speech level only looks at windows clearly over the floor (and never at the
+    digital-silence clamp), otherwise a clip that's mostly waiting or room hiss with a few
+    seconds of talk gets the waiting as its "loud" level. The result stays above the clamp,
+    since silences() needs windows strictly below it.
     """
-    floor = audio.SILENCE_DB + 1.0
-    sound = db[db > floor]
+    clamp = audio.SILENCE_DB + 1.0
+    sound = db[db > clamp]
     if len(sound) == 0:
-        return floor
-    return max(floor, float(np.percentile(sound, 90)) - RANGE_DB)
+        return clamp
+    floor = noise_floor(db)
+    loud = sound[sound >= floor + SPEECH_OVER_FLOOR]
+    speech = float(np.percentile(loud if len(loud) else sound, 90))
+    fixed = speech - RANGE_DB
+    if fixed >= floor + FLOOR_MARGIN or speech - floor < MIN_SPLIT_DB:
+        return max(clamp, fixed)
+    return max(clamp, floor + SPLIT * (speech - floor))
 
 
 def dead_air(samples: npt.NDArray[np.float32], sample_rate: int = audio.SAMPLE_RATE,

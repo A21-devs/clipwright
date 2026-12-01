@@ -62,6 +62,43 @@ def test_mostly_silent_clip_uses_the_speech_level():
     assert [(round(a), round(b)) for a, b in pauses] == [(2, 22), (24, 44)]
 
 
+def _with_noise(pcm: np.ndarray, amp: float) -> np.ndarray:
+    rng = np.random.default_rng(1)
+    return (pcm + amp * rng.standard_normal(len(pcm))).astype(np.float32)
+
+
+def test_pauses_over_a_raised_noise_floor_are_found():
+    # noise ~14.5 dB under the speech: 25 dB under the speech is below the noise, so the old
+    # threshold found nothing here (#50)
+    speech = np.concatenate([_tone(2), _quiet(1.5), _tone(2), _quiet(2.0), _tone(2), _quiet(1.5), _tone(2),
+                             _quiet(2.0), _tone(2)])
+    pauses = dead_air(_with_noise(speech, 0.04), SR)
+    assert len(pauses) == 4
+    for (a, b), want in zip(pauses, [(2.0, 3.5), (5.5, 7.5), (9.5, 11.0), (13.0, 15.0)], strict=True):
+        assert a == pytest.approx(want[0], abs=0.06) and b == pytest.approx(want[1], abs=0.06)
+
+
+def test_threshold_sits_between_a_raised_floor_and_the_speech():
+    db = np.concatenate([np.full(20, -28.0), np.full(80, -13.0)])
+    assert dead_air_threshold(db) == pytest.approx(-28.0 + 0.4 * 15.0)
+
+
+def test_mostly_hiss_clip_uses_the_talk_as_its_speech_level():
+    # -45 dB room hiss for most of the clip: the hiss used to be the "loud" 90th percentile
+    pcm = _with_noise(np.concatenate([_tone(2), _quiet(20), _tone(2), _quiet(20)]), 0.0056)
+    pauses = dead_air(pcm, SR)
+    assert [(round(a), round(b)) for a, b in pauses] == [(2, 22), (24, 44)]
+
+
+def test_noise_alone_has_no_dead_air():
+    assert dead_air(_quiet(10, amp=0.05), SR) == []
+
+
+def test_music_with_a_noise_floor_and_small_dips_has_no_dead_air():
+    pcm = _with_noise(np.concatenate([_tone(3, 0.3), _tone(1, 0.15), _tone(3, 0.3)]), 0.01)
+    assert dead_air(pcm, SR) == []
+
+
 def test_keep_ranges_pads_both_sides():
     assert keep_ranges(10, [(4.0, 5.0)], pad=0.1) == [(0.0, 4.1), (4.9, 10.0)]
 
