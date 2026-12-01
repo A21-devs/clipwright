@@ -182,3 +182,15 @@ def test_cut_steps_survive_simplify():
     keys = camera_path(_f(*([0.2] * 4 + [0.8] * 4)), 1.0, window=0.3, cuts=[4.0])
     assert simplify(keys) == keys
     assert crop_x_expr(keys).count("gte(t,4.000)") == 1
+
+
+def test_window_with_a_cut_inside_it_has_no_say():
+    # real focus from a box video cut at 5.4s: window [5, 6) is a blend of both shots (0.44)
+    focus = _f(0.23, 0.19, 0.18, 0.17, 0.19, 0.44, 0.83, 0.8, 0.81, 0.83, 0.84, 0.85)
+    keys = camera_path(focus, 1.0, window=0.316, cuts=[5.4, 7.0])
+    # the 5.4-7.0 shot reframes on its clean window (0.83), not on the blend
+    assert _centre_at(keys, 5.4) == pytest.approx(0.83, abs=0.01)
+    assert all(abs(c - 0.44) > 0.2 for t, c in keys if 5.4 <= t < 7.0 and c > 0.3)
+    # a cut exactly on a window edge leaves both windows alone
+    keys = camera_path(_f(0.2, 0.2, 0.8, 0.8), 1.0, window=0.3, cuts=[2.0])
+    assert _centre_at(keys, 2.0) == pytest.approx(0.8)

@@ -27,7 +27,8 @@ def camera_path(focus: FloatArray, step: float, window: float, max_speed: float 
     `cuts` are scene cut times on the same clock (0 = first window). Window i belongs to the shot
     its middle is in. At a cut the path steps straight to the new shot's first known focus (two
     keyframes at the cut time, which centre_expr turns into a step) instead of panning across the
-    new shot, and the smoothing doesn't look across cuts. Several cuts before one window's middle
+    new shot, and the smoothing doesn't look across cuts. A window with a cut inside it has no
+    opinion, its motion is half one shot and half the other. Several cuts before one window's middle
     are one reframe, at the last of them."""
     if window >= 1.0 or len(focus) == 0:
         return [(0.0, 0.5)]
@@ -37,6 +38,7 @@ def camera_path(focus: FloatArray, step: float, window: float, max_speed: float 
         return min(1.0 - half, max(half, c))
 
     shots = _shots(len(focus), step, cuts)
+    focus = _drop_cut_windows(focus, step, cuts)
     targets = [v for a, b in shots for v in smooth(focus[a:b])]
     first = next((float(v) for v in targets if not math.isnan(v)), 0.5)
     cur = reachable(first)
@@ -82,6 +84,18 @@ def _shots(n: int, step: float, cuts: Sequence[float]) -> list[tuple[int, int]]:
     edges = sorted({min(n, max(0, math.ceil(c / step - 0.5))) for c in cuts})
     bounds = [0, *(e for e in edges if 0 < e < n), n]
     return list(zip(bounds, bounds[1:], strict=False))
+
+
+def _drop_cut_windows(focus: FloatArray, step: float, cuts: Sequence[float]) -> FloatArray:
+    """focus with NaN for each window that has a cut strictly inside it. That window's motion is
+    part one shot, part the other, plus the cut frame where every pixel changes, so its position
+    is somewhere between the two. A short shot has nothing to median it away with."""
+    out = np.array(focus, dtype=np.float64)
+    for c in cuts:
+        i = math.floor(c / step)
+        if 0 <= i < len(out) and c - i * step > 1e-6 and (i + 1) * step - c > 1e-6:
+            out[i] = math.nan
+    return out
 
 
 def smooth(focus: FloatArray) -> list[float]:
