@@ -131,3 +131,66 @@ def test_ffmpeg_accepts_the_crop_expression(tmp_path: Path):
                           capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     assert not math.isnan(_centre_at(keys, 3.0))
+
+
+def test_hard_cut_reframes_instead_of_panning():
+    # box on the left for 5s, hard cut at 5.0s, box on the right after it (#53)
+    focus = _f(*([0.2] * 5 + [0.8] * 6))
+    keys = camera_path(focus, 1.0, window=0.3, cuts=[5.0])
+    assert (5.0, pytest.approx(0.2)) in keys and (5.0, pytest.approx(0.8)) in keys
+    assert _centre_at(keys, 4.99) == pytest.approx(0.2)
+    assert _centre_at(keys, 5.0) == pytest.approx(0.8)  # the first frame after the cut is framed
+    assert all(c == pytest.approx(0.8) for t, c in keys if t > 5.0)
+    # without the cut it pans there at 0.12 widths/s, about 5s of the box out of frame
+    panned = camera_path(focus, 1.0, window=0.3)
+    assert _centre_at(panned, 6.0) < 0.5
+
+
+def test_no_cuts_gives_the_same_path():
+    focus = _f(*([0.3] * 3 + [0.6, NAN] + [0.6] * 8))
+    assert camera_path(focus, 1.0, window=0.316, cuts=[]) == camera_path(focus, 1.0, window=0.316)
+    # cuts at or outside the ends of the clip change nothing either
+    assert camera_path(focus, 1.0, window=0.316, cuts=[0.0, 13.0, 40.0]) == camera_path(focus, 1.0, window=0.316)
+
+
+def test_cut_to_a_shot_with_no_focus_holds():
+    keys = camera_path(_f(0.2, 0.2, 0.2, NAN, NAN), 1.0, window=0.3, cuts=[3.0])
+    assert all(c == pytest.approx(0.2) for _, c in keys)
+
+
+def test_cut_into_the_same_spot_adds_no_step():
+    keys = camera_path(_f(*([0.4] * 6)), 1.0, window=0.3, cuts=[3.0])
+    assert all(c == pytest.approx(0.4) for _, c in keys)
+    assert "gte(" not in centre_expr(keys)
+
+
+def test_smoothing_does_not_look_across_a_cut():
+    # a one-second shot between two cuts: across the whole clip the median would throw it away
+    focus = _f(0.2, 0.2, 0.2, 0.2, 0.8, 0.2, 0.2, 0.2, 0.2)
+    keys = camera_path(focus, 1.0, window=0.3, cuts=[4.0, 5.0])
+    assert _centre_at(keys, 4.5) == pytest.approx(0.8)
+    assert _centre_at(keys, 5.5) == pytest.approx(0.2)
+
+
+def test_several_cuts_in_one_window_are_one_reframe():
+    keys = camera_path(_f(0.2, 0.2, 0.8, 0.8), 1.0, window=0.3, cuts=[1.6, 1.8, 2.2])
+    steps = [t for (t, a), (t2, b) in zip(keys, keys[1:], strict=False) if t == t2 and a != b]
+    assert steps == [2.2]
+
+
+def test_cut_steps_survive_simplify():
+    keys = camera_path(_f(*([0.2] * 4 + [0.8] * 4)), 1.0, window=0.3, cuts=[4.0])
+    assert simplify(keys) == keys
+    assert crop_x_expr(keys).count("gte(t,4.000)") == 1
+
+
+def test_window_with_a_cut_inside_it_has_no_say():
+    # real focus from a box video cut at 5.4s: window [5, 6) is a blend of both shots (0.44)
+    focus = _f(0.23, 0.19, 0.18, 0.17, 0.19, 0.44, 0.83, 0.8, 0.81, 0.83, 0.84, 0.85)
+    keys = camera_path(focus, 1.0, window=0.316, cuts=[5.4, 7.0])
+    # the 5.4-7.0 shot reframes on its clean window (0.83), not on the blend
+    assert _centre_at(keys, 5.4) == pytest.approx(0.83, abs=0.01)
+    assert all(abs(c - 0.44) > 0.2 for t, c in keys if 5.4 <= t < 7.0 and c > 0.3)
+    # a cut exactly on a window edge leaves both windows alone
+    keys = camera_path(_f(0.2, 0.2, 0.8, 0.8), 1.0, window=0.3, cuts=[2.0])
+    assert _centre_at(keys, 2.0) == pytest.approx(0.8)
