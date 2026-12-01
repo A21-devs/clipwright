@@ -8,6 +8,7 @@ import math
 import re
 import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -213,17 +214,24 @@ def build_command(info: MediaInfo, start: float, end: float, out: Path, opts: Re
     return cmd
 
 
+def clip_cuts(cuts: Sequence[float], start: float, end: float) -> list[float]:
+    """Source scene cut times inside (start, end), on the clip's clock (0 = start)."""
+    return [round(c - start, 3) for c in sorted(cuts) if start < c < end]
+
+
 def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Ranges | None = None,
-                  size: tuple[int, int] = (W, H)) -> str | None:
+                  size: tuple[int, int] = (W, H), cuts: Sequence[float] = ()) -> str | None:
     """crop x expression that pans toward the action in [start, end], or None when the source is
-    already as narrow as the output or narrower (nothing to pan). With jump cuts the keyframes are
-    moved onto the shortened timeline, since crop sees the frames after concat."""
+    already as narrow as the output or narrower (nothing to pan). `cuts` are the source's scene
+    cut times (absolute), the camera reframes on them instead of panning. With jump cuts the
+    keyframes are moved onto the shortened timeline, since crop sees the frames after concat."""
     W, H = size  # noqa: N806
     scaled_w = info.width * H / info.height
     if scaled_w <= W + 1:
         return None
     m = motion.read_motion(info.path, info.video_stream, info.width, info.height, start, end - start)
-    keys = follow.camera_path(motion.focus(m, window=1.0), step=1.0, window=W / scaled_w)
+    keys = follow.camera_path(motion.focus(m, window=1.0), step=1.0, window=W / scaled_w,
+                              cuts=clip_cuts(cuts, start, end))
     if keep:
         keys = [(jumpcut.retime(t, keep), c) for t, c in keys]
     return follow.crop_x_expr(keys)
@@ -274,10 +282,12 @@ def render_cover(info: MediaInfo, at: float, out: Path, opts: RenderOptions, cro
 
 def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOptions,
            subtitle_file: str | None = None, workdir: Path | None = None,
-           keep: jumpcut.Ranges | None = None, on_progress: ffprogress.Fraction | None = None) -> str | None:
+           keep: jumpcut.Ranges | None = None, on_progress: ffprogress.Fraction | None = None,
+           cuts: Sequence[float] = ()) -> str | None:
     """Renders [start, end] of the source to `out`. Returns the crop x expression the follow and
     speaker layouts used (None for the others), so a cover can be cut with the same window.
-    on_progress gets the fraction of the clip encoded so far, while ffmpeg runs."""
+    on_progress gets the fraction of the clip encoded so far, while ffmpeg runs. `cuts` are the
+    source's scene cut times, the follow layout reframes on them."""
     # libass paths on Windows need escaping (C\:/...), running in the subtitle's folder
     # with a bare file name avoids that. The name itself also goes into the filter graph,
     # where , ; ' [ ] and : mean something, so anything unusual gets a safe temp name.
@@ -291,7 +301,7 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
     crop_x: str | None = None
     size = frame_size(opts.aspect)
     if opts.layout == "follow":
-        crop_x = follow_crop_x(info, start, end, keep, size)
+        crop_x = follow_crop_x(info, start, end, keep, size, cuts)
     elif opts.layout == "speaker":
         crop_x = speaker_crop_x(info, start, end, keep, size)
     cmd = build_command(info, start, end, out.resolve(), opts, subtitle_file, gain, crop_x, keep)
