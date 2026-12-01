@@ -5,6 +5,7 @@ from clipwright.captions import build_ass
 from clipwright.jumpcut import (
     dead_air,
     dead_air_threshold,
+    extend_to_min,
     keep_ranges,
     kept_duration,
     noise_floor,
@@ -177,3 +178,73 @@ def test_retimed_words_build_captions_on_the_short_timeline():
     assert len(out) == 2  # "gone" was inside the cut
     ass = build_ass(out, 0.0, kept_duration(ranges))
     assert "BEFORE" in ass and "AFTER" in ass and "GONE" not in ass
+
+
+def _planner(pauses: list[tuple[float, float]]):
+    """plan() for extend_to_min over a fake video with these absolute pauses, no padding."""
+    calls: list[tuple[float, float]] = []
+
+    def plan(a: float, b: float):
+        calls.append((a, b))
+        inside = [(max(p, a) - a, min(q, b) - a) for p, q in pauses if q > a and p < b]
+        keep = keep_ranges(b - a, inside, pad=0.0)
+        return None if keep == [(0.0, round(b - a, 3))] else keep
+
+    return plan, calls
+
+
+def test_short_clip_grows_forward_until_it_reaches_the_minimum():
+    plan, calls = _planner([(5.0, 10.0)])
+    start, end, keep = extend_to_min(0.0, 20.0, 20.0, 55.0, 0.0, 100.0, plan)
+    assert (start, end) == (0.0, 25.0)
+    assert keep is not None and kept_duration(keep) == pytest.approx(20.0)
+    assert len(calls) == 2
+
+
+def test_new_pauses_in_the_added_part_are_made_up_for_too():
+    plan, calls = _planner([(5.0, 10.0), (21.0, 24.0)])
+    start, end, keep = extend_to_min(0.0, 20.0, 20.0, 24.0, 0.0, 100.0, plan)
+    # +5s to 25 keeps 2 of those 5s, so the next step scales the missing 3s by 1/0.4, capped so
+    # the clip ends up at most --max (24s) after the cuts
+    assert end == pytest.approx(32.0)
+    assert keep is not None and kept_duration(keep) == pytest.approx(24.0)
+    assert len(calls) == 3
+
+
+def test_footage_thats_half_pauses_converges_in_a_few_steps():
+    pauses = [(t + 3.0, t + 6.0) for t in range(0, 300, 6)]  # 3s on, 3s off
+    plan, calls = _planner(pauses)
+    start, end, keep = extend_to_min(0.0, 24.0, 20.0, 30.0, 0.0, 300.0, plan)
+    assert keep is not None and 20.0 <= kept_duration(keep) <= 30.0
+    assert len(calls) <= 4  # growing by just the missing seconds each time takes 5
+
+
+def test_grows_backward_when_the_next_clip_is_in_the_way():
+    plan, _ = _planner([(35.0, 40.0)])
+    start, end, keep = extend_to_min(30.0, 50.0, 20.0, 55.0, 10.0, 52.0, plan)
+    assert (start, end) == (27.0, 52.0)
+    assert keep is not None and kept_duration(keep) == pytest.approx(20.0)
+
+
+def test_boxed_in_clip_stays_short():
+    plan, calls = _planner([(5.0, 10.0)])
+    start, end, keep = extend_to_min(0.0, 20.0, 20.0, 55.0, 0.0, 20.0, plan)
+    assert (start, end) == (0.0, 20.0)
+    assert keep is not None and kept_duration(keep) == pytest.approx(15.0)
+    assert len(calls) == 1
+
+
+def test_clip_without_cuts_is_left_alone():
+    plan, calls = _planner([])
+    assert extend_to_min(0.0, 20.0, 20.0, 55.0, 0.0, 100.0, plan) == (0.0, 20.0, None)
+    assert len(calls) == 1
+
+
+def test_new_edges_snap_outward_to_a_boundary():
+    plan, _ = _planner([(5.0, 10.0)])
+    # 25.0 is needed, the sentence ends at 26.4: end there instead of mid-sentence
+    start, end, _keep = extend_to_min(0.0, 20.0, 20.0, 55.0, 0.0, 100.0, plan, boundaries=(12.0, 26.4, 40.0))
+    assert end == 26.4
+    # a boundary past the next clip doesn't count
+    start, end, _keep = extend_to_min(0.0, 20.0, 20.0, 55.0, 0.0, 26.0, plan, boundaries=(26.4,))
+    assert end == 25.0

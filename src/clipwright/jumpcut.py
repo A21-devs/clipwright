@@ -6,7 +6,8 @@ only has to turn `Ranges` into trim/concat filters and the captions only have to
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 import numpy as np
@@ -21,6 +22,8 @@ HOP = 0.05           # 50 ms loudness resolution, fine enough to cut between wor
 MIN_SILENCE = 0.5    # pauses shorter than this are part of normal speech rhythm
 PAD = 0.1            # audio kept on each side of a cut so words aren't clipped
 MIN_KEEP = 0.2       # a kept piece shorter than this is a click or a breath, drop it
+EXTEND_TRIES = 5     # re-plans when a clip is lengthened to make up for its cut pauses
+MIN_RATE = 0.25      # grow at most 4x what's missing in one step, even if the last part was all pause
 RANGE_DB = 25.0      # "silent" = this far below the clip's loud parts
 SPEECH_OVER_FLOOR = 6.0  # windows this far over the noise floor are the ones that set the speech level
 MIN_SPLIT_DB = 8.0   # speech needs to stand this far over the floor before the floor is used at all
@@ -153,3 +156,51 @@ def retime_words(words: Sequence[Word], clip_start: float, ranges: Ranges) -> li
         if b - a > 1e-6 or w.end <= w.start:
             out.append(replace(w, start=round(a, 3), end=round(b, 3)))
     return out
+
+
+def extend_to_min(start: float, end: float, min_len: float, max_len: float, lo: float, hi: float,
+                  plan: Callable[[float, float], Ranges | None], boundaries: Sequence[float] = (),
+                  snap: float = 2.5, tries: int = EXTEND_TRIES) -> tuple[float, float, Ranges | None]:
+    """Grows [start, end] until what's left after cutting its pauses is at least min_len.
+
+    Clips are picked by range length and the pauses are cut afterwards, so a picked range can
+    render far under --min. `plan(start, end)` gives the clip-relative ranges to keep (None: no
+    cuts). The end moves forward first, up to `hi` (the next clip or the end of the video), then
+    the start moves back down to `lo`. New edges go to the next boundary (a pause or sentence
+    end, sorted) within `snap` seconds outward, so a clip doesn't end mid-word.
+
+    The added audio can have pauses of its own, so it plans again, up to `tries` times. The first
+    step adds what's missing, later ones scale that by how much of the last added stretch was
+    kept, so footage that's half pauses doesn't take a step per halving. That can overshoot
+    min_len, but never adds more than max_len minus what's kept, so the result stays a length
+    the clip was allowed to be. When there's no room left it returns what it has, still short.
+
+    Returns the new range and its keep ranges.
+    """
+    keep = plan(start, end)
+    kept = kept_duration(keep) if keep else end - start
+    rate = 1.0  # how much of the last added stretch survived the cuts
+    for _ in range(tries):
+        short = min_len - kept
+        if short <= 0.01:
+            break
+        grow = min(short / max(rate, MIN_RATE), max_len - kept)
+        new_end = min(hi, end + grow)
+        new_start = max(lo, start - (grow - (new_end - end)))
+        if new_end > end:
+            i = bisect_left(boundaries, new_end)
+            if i < len(boundaries) and boundaries[i] <= min(hi, new_end + snap):
+                new_end = boundaries[i]
+        if new_start < start:
+            i = bisect_right(boundaries, new_start)
+            if i > 0 and boundaries[i - 1] >= max(lo, new_start - snap):
+                new_start = boundaries[i - 1]
+        new_start, new_end = round(new_start, 2), round(new_end, 2)
+        if new_start >= start and new_end <= end:
+            break  # boxed in by the neighbours or the video's ends
+        added = (start - min(start, new_start)) + (max(end, new_end) - end)
+        start, end = min(start, new_start), max(end, new_end)
+        keep = plan(start, end)
+        now = kept_duration(keep) if keep else end - start
+        rate, kept = max(0.0, now - kept) / added, now
+    return start, end, keep

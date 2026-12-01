@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
@@ -217,6 +217,20 @@ def plan_cuts(info: MediaInfo, start: float, end: float) -> jumpcut.Ranges | Non
     return keep
 
 
+def _fit_jumpcut(info: MediaInfo, clip: segment.Clip, clips: list[segment.Clip], opt: segment.Options,
+                 boundaries: tuple[float, ...], log: Log) -> tuple[segment.Clip, jumpcut.Ranges | None]:
+    """The clip with its range lengthened if cutting its pauses would leave it under --min (#51),
+    and its keep ranges. It only grows into the room between it and its neighbours."""
+    lo = max((c.end for c in clips if c is not clip and c.end <= clip.start), default=0.0)
+    hi = min((c.start for c in clips if c is not clip and c.start >= clip.end), default=info.duration)
+    start, end, keep = jumpcut.extend_to_min(clip.start, clip.end, opt.min_len, opt.max_len, lo, hi,
+                                             lambda a, b: plan_cuts(info, a, b), boundaries)
+    if (start, end) == (clip.start, clip.end):
+        return clip, keep
+    log(f"         lengthened to {start:.1f}s - {end:.1f}s to make up for the cut pauses")
+    return replace(clip, start=start, end=end), keep
+
+
 class Rendered(NamedTuple):
     file: str
     subtitles: str | None   # .ass burned into the video, None without words
@@ -233,12 +247,15 @@ def _clip_share(progress: Progress, done: int, total: int) -> Callable[[float], 
 
 def _render_one(info: MediaInfo, words: list[transcribe.Word], start: float, end: float, out_dir: Path,
                 base: str, opts: RenderOptions, suffix: str = "", log: Log = print,
-                hook: str | None = None, on_progress: Callable[[float], None] | None = None) -> Rendered:
+                hook: str | None = None, on_progress: Callable[[float], None] | None = None,
+                keep: jumpcut.Ranges | None | Literal["plan"] = "plan") -> Rendered:
     """Writes <base><suffix>.ass (if there are words or a hook title) and .srt (if any words are in
     this clip), renders <base><suffix>.mp4 and renders its cover <base><suffix>.jpg. on_progress
-    gets the fraction of the encode done."""
+    gets the fraction of the encode done. `keep` is the --jumpcut plan when the caller already
+    made one ("plan": make it here)."""
     name = f"{base}{suffix}.mp4"
-    keep = plan_cuts(info, start, end) if opts.jumpcut else None
+    if keep == "plan":
+        keep = plan_cuts(info, start, end) if opts.jumpcut else None
     length = jumpcut.kept_duration(keep) if keep else end - start
     sub = srt = None
     if words or hook:
@@ -337,6 +354,11 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
         why = ", ".join(clip.reasons)
         log(f"[{i}/{len(clips)}] {clip.start:7.1f}s - {clip.end:7.1f}s  score {clip.score:5.2f}  {why}")
         t = time.perf_counter()
+        keep: jumpcut.Ranges | None | Literal["plan"] = "plan"
+        if job.render.jumpcut:
+            # before the copy and the render, so both see the range that's actually used
+            clip, keep = _fit_jumpcut(info, clip, clips, job.clips, sig.boundaries, log)
+            clips[i - 1] = clip  # the next clip's room and the --explain report use the new range
         post: dict[str, Any] | None = None
         if copy:  # before the render, so a --hook can use the AI title
             post, ok = _post_copy(job, words, clip.start, clip.end, log)
@@ -347,7 +369,7 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
         if job.render.hook:
             hook = str(post["title"]) if post else hook_text(words, clip.start, clip.end)
         r = _render_one(info, words, clip.start, clip.end, out_dir, f"{stem}_clip{i:02d}", job.render, log=log,
-                        hook=hook, on_progress=_clip_share(progress, i - 1, len(clips)))
+                        hook=hook, on_progress=_clip_share(progress, i - 1, len(clips)), keep=keep)
         name = r.file
         # round once, so the log and the review page (which reads the manifest) show the same number
         length = round(r.length, 2)
@@ -355,8 +377,8 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
         log(f"         rendered {name} in {time.perf_counter() - t:.1f}s"
             + (f", cut {cut:.1f}s of pauses ({length:.1f}s left)" if cut > 0.05 else ""))
         if cut > 0.05 and length < job.clips.min_len - 0.05:
-            # clips are picked by range length, the cuts happen after that. Without cuts a clip
-            # can only be under --min when the whole video is, which the pick already says.
+            # _fit_jumpcut lengthens short clips, so this only happens when there was no room
+            # left before the neighbouring clips or the ends of the video.
             log(f"         warning: {name} is {length:.1f}s after cutting pauses, under --min {job.clips.min_len:g}s")
         entry = {**asdict(clip), "file": name, "subtitles": r.subtitles, "srt": r.srt,
                  "thumbnail": r.thumbnail, "length": length}
