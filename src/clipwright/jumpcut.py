@@ -26,11 +26,20 @@ SPEECH_OVER_FLOOR = 6.0  # windows this far over the noise floor are the ones th
 MIN_SPLIT_DB = 8.0   # speech needs to stand this far over the floor before the floor is used at all
 FLOOR_MARGIN = 3.0   # the fixed RANGE_DB threshold is fine as long as it's this far over the floor
 SPLIT = 0.4          # with a raised floor, cut below floor + SPLIT * (speech - floor)
+STEADY_DB = 3.0      # a background is steady when its quietest 2% and 10% are this close
 
 
-def noise_floor(db: npt.NDArray[np.float64]) -> float:
-    """The clip's background level: its quietest 10% of windows, digital silence included."""
-    return float(np.percentile(db, 10))
+def noise_floor(sound: npt.NDArray[np.float64]) -> float | None:
+    """The clip's steady background level, or None when it doesn't have one.
+
+    The quietest 10% of the windows that aren't digital silence (the caller leaves those out:
+    they're under any threshold anyway, and a clip with a muted second or two would otherwise
+    get the clamp as its floor). That's only a background when it's flat. Hiss, hum and music
+    sit within a dB or so between their 2nd and 10th percentile, while the quiet end of clean
+    speech is word tails spread over 10 dB, and using those as a floor cuts comma pauses.
+    """
+    p2, p10 = np.percentile(sound, [2, 10])
+    return float(p10) if p10 - p2 <= STEADY_DB else None
 
 
 def dead_air_threshold(db: npt.NDArray[np.float64]) -> float:
@@ -43,6 +52,7 @@ def dead_air_threshold(db: npt.NDArray[np.float64]) -> float:
     That fixed 25 dB fails when the pauses aren't quiet enough: speech over a noise floor 14 dB
     down never gets 25 dB under itself. So the noise floor is measured too, and when the fixed
     threshold would sit under it (or barely over it) the threshold goes between the two instead.
+    Without a steady floor (clean speech, pauses of digital silence) it's the fixed rule.
     That only happens when the speech stands at least MIN_SPLIT_DB over the floor, so a clip of
     steady music with small dips still has no dead air.
 
@@ -55,7 +65,9 @@ def dead_air_threshold(db: npt.NDArray[np.float64]) -> float:
     sound = db[db > clamp]
     if len(sound) == 0:
         return clamp
-    floor = noise_floor(db)
+    floor = noise_floor(sound)
+    if floor is None:
+        return max(clamp, float(np.percentile(sound, 90)) - RANGE_DB)
     loud = sound[sound >= floor + SPEECH_OVER_FLOOR]
     speech = float(np.percentile(loud if len(loud) else sound, 90))
     fixed = speech - RANGE_DB

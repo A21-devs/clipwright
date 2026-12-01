@@ -7,6 +7,7 @@ from clipwright.jumpcut import (
     dead_air_threshold,
     keep_ranges,
     kept_duration,
+    noise_floor,
     retime,
     retime_words,
     source_time,
@@ -76,6 +77,23 @@ def test_pauses_over_a_raised_noise_floor_are_found():
     assert len(pauses) == 4
     for (a, b), want in zip(pauses, [(2.0, 3.5), (5.5, 7.5), (9.5, 11.0), (13.0, 15.0)], strict=True):
         assert a == pytest.approx(want[0], abs=0.06) and b == pytest.approx(want[1], abs=0.06)
+
+
+@pytest.mark.parametrize("lead_in", [0.0, 2.0, 5.0])
+def test_digital_silence_doesnt_hide_the_noise_floor(lead_in):
+    # a muted intro used to make the 10th percentile the clamp, back to the fixed threshold
+    speech = _with_noise(np.concatenate([_tone(2), _quiet(1.5), _tone(2), _quiet(2.0), _tone(2)]), 0.04)
+    pauses = dead_air(np.concatenate([_quiet(lead_in), speech]), SR)
+    found = [(round(a - lead_in, 1), round(b - lead_in, 1)) for a, b in pauses if b > lead_in + 0.1]
+    assert found == [(2.0, 3.5), (5.5, 7.5)]
+
+
+def test_clean_speech_word_tails_are_not_a_noise_floor():
+    # pauses of digital silence, and the quiet end of the rest is word tails spread over 20 dB:
+    # no steady background, so it's the fixed 25 dB rule and comma-length dips stay
+    db = np.concatenate([np.full(30, -50.0), np.linspace(-45.0, -25.0, 40), np.full(130, -15.0)])
+    assert noise_floor(db[db > -49.0]) is None
+    assert dead_air_threshold(db) == pytest.approx(-40.0)
 
 
 def test_threshold_sits_between_a_raised_floor_and_the_speech():
