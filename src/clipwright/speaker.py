@@ -253,7 +253,8 @@ def speaker_path(faces: Faces, window: float, step: float = 1.0, min_shot: float
     `cuts` are the source's own camera cuts (clip seconds). An edited podcast cuts between a wide
     shot and close-ups whenever it likes, and the people in the new shot are somewhere else. At a
     camera cut the crop always re-picks, right on the cut and whatever min_shot says: whoever
-    clearly talks in the next couple of seconds of the new shot, or the face seen most there. A
+    clearly talks in the next couple of seconds of the new shot, else the same person if they're
+    still in shot, else the face seen most there. A
     window with a camera cut in it doesn't make its own speaker decision, the cut does, so a
     change of speaker near a camera cut lands on the camera cut."""
     if window >= 1.0:
@@ -290,7 +291,7 @@ def speaker_path(faces: Faces, window: float, step: float = 1.0, min_shot: float
             at = camera[ci]
             ci += 1
         if at is not None:
-            new = pick(faces, people, at, shot_end(at))
+            new = pick(faces, people, at, shot_end(at), stay=cur)
             if new is not None and new != cur:
                 keys += [(at, centre(cur)), (at, centre(new))]
                 cur = new
@@ -308,9 +309,14 @@ def speaker_path(faces: Faces, window: float, step: float = 1.0, min_shot: float
     return keys
 
 
-def pick(faces: Faces, people: list[Track], a: float, b: float) -> int | None:
-    """Who to show over [a, b) seconds: the one person clearly talking there, otherwise the one
+def pick(faces: Faces, people: list[Track], a: float, b: float, stay: int | None = None) -> int | None:
+    """Who to show over [a, b) seconds: the one person clearly talking there, otherwise `stay`
+    (the person already on screen) if they're in at least half of those frames, otherwise the one
     seen in the most frames (then the biggest). None when nobody is seen.
+
+    Staying matters because the scene scan also fires on things that aren't camera changes (a
+    flash, a lighting change, a graphic sliding in). On a one-camera podcast such a "cut" in a
+    pause would otherwise jump to the biggest face and back.
 
     Used right after a camera cut, so the first frame's mouth change (against the last frame of
     the old shot) doesn't count."""
@@ -333,6 +339,8 @@ def pick(faces: Faces, people: list[Track], a: float, b: float) -> int | None:
     k = clear_speaker([s / c if c else 0.0 for s, c in zip(sums, counts, strict=True)])
     if k is not None:
         return k
+    if stay is not None and 2 * seen[stay] >= i1 - i0:
+        return stay
     return max(range(len(people)), key=lambda j: (seen[j], people[j].area))
 
 

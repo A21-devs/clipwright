@@ -251,3 +251,12 @@ def test_first_frame_after_a_cut_doesnt_count_as_talking():
 def test_cuts_outside_the_clip_change_nothing():
     f = _podcast("LLLLLLRRRRRRLLLLLL")
     assert speaker_path(f, window=0.32, cuts=[0.0, 18.0, 40.0]) == speaker_path(f, window=0.32)
+
+
+def test_false_cut_in_a_pause_stays_on_the_same_person():
+    # a flash at 6.4 s during a 3 s pause on a one-camera podcast; R is the bigger face
+    frames = []
+    for who in "LLLLLL---LLLLLL":
+        frames += [[_face(0.25, 15.0 if who == "L" else 0.3, 0.15), _face(0.75, 0.3, 0.25)]] * 5
+    f = Faces(5.0, frames)
+    assert speaker_path(f, window=0.32, cuts=[6.4]) == speaker_path(f, window=0.32) == [(0.0, 0.25), (15.0, 0.25)]
