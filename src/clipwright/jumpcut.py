@@ -52,9 +52,9 @@ def dead_air_threshold(db: npt.NDArray[np.float64]) -> float:
     That fixed 25 dB fails when the pauses aren't quiet enough: speech over a noise floor 14 dB
     down never gets 25 dB under itself. So the noise floor is measured too, and when the fixed
     threshold would sit under it (or barely over it) the threshold goes between the two instead.
-    Without a steady floor (clean speech, pauses of digital silence) it's the fixed rule.
     That only happens when the speech stands at least MIN_SPLIT_DB over the floor, so a clip of
     steady music with small dips still has no dead air.
+    Without a steady floor (clean speech, pauses of digital silence) it's the fixed rule.
 
     The speech level only looks at windows clearly over the floor (and never at the
     digital-silence clamp), otherwise a clip that's mostly waiting or room hiss with a few
