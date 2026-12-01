@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import ffprogress, follow, jumpcut, motion, speaker
+from . import ffprogress, follow, jumpcut, motion, scenes, speaker
 from .probe import MediaInfo, require
 
 Layout = Literal["crop", "blur", "fit", "follow", "speaker"]
@@ -230,8 +230,10 @@ def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Range
     if scaled_w <= W + 1:
         return None
     m = motion.read_motion(info.path, info.video_stream, info.width, info.height, start, end - start)
+    # the analysis found the cuts on a 5 fps copy, the step has to land on the real frame
+    exact = [scenes.refine(info.path, info.video_stream, c, info.fps) for c in cuts if start < c < end]
     keys = follow.camera_path(motion.focus(m, window=1.0), step=1.0, window=W / scaled_w,
-                              cuts=clip_cuts(cuts, start, end))
+                              cuts=clip_cuts(exact, start, end))
     if keep:
         keys = [(jumpcut.retime(t, keep), c) for t, c in keys]
     return follow.crop_x_expr(keys)

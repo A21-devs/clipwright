@@ -7,6 +7,7 @@ cuts and the whole video's motion (motion.py) out of that same decode.
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 from . import ffprogress
@@ -21,10 +22,10 @@ THRESHOLD = 0.35
 FPS = 5
 
 
-def parse_scores(stderr: str, threshold: float) -> list[float]:
-    """Times of the frames whose scene score is above `threshold`, from ffmpeg's
-    `metadata=mode=print` output (a `frame:N pts:... pts_time:T` line, then the score)."""
-    cuts: list[float] = []
+def frame_scores(stderr: str) -> list[tuple[float, float]]:
+    """(time, scene score) per frame from ffmpeg's `metadata=mode=print` output (a
+    `frame:N pts:... pts_time:T` line, then the score)."""
+    out: list[tuple[float, float]] = []
     at: float | None = None
     for line in stderr.splitlines():
         if "Parsed_metadata" not in line:
@@ -32,10 +33,40 @@ def parse_scores(stderr: str, threshold: float) -> list[float]:
         if (m := _PTS.search(line)) is not None:
             at = float(m.group(1))
         elif (s := _SCORE.search(line)) is not None and at is not None:
-            if float(s.group(1)) > threshold:
-                cuts.append(at)
+            out.append((at, float(s.group(1))))
             at = None
-    return cuts
+    return out
+
+
+def parse_scores(stderr: str, threshold: float) -> list[float]:
+    """Times of the frames whose scene score is above `threshold`, from ffmpeg's
+    `metadata=mode=print` output."""
+    return [t for t, score in frame_scores(stderr) if score > threshold]
+
+
+def refine(path: Path, video_stream: int, at: float, fps: float, span: float = 1.0 / FPS,
+           threshold: float = THRESHOLD) -> float:
+    """A cut `scan` found at `at`, moved to the real frame.
+
+    `scan` looks at a FPS copy, so its times sit on a 1/FPS grid and can be off by half a step
+    either way. This scores every source frame within `span` of `at` and returns the time halfway
+    between the last frame before the cut and the first one after it, so a `gte(t, ...)` step on
+    it changes exactly with the picture, even with half a frame of timestamp jitter. If no frame
+    in the window scores over `threshold` (a fade, not a cut) `at` comes back unchanged.
+    """
+    lo = max(0.0, at - span)
+    cmd = [require("ffmpeg"), "-hide_banner", "-nostats", "-nostdin", "-ss", f"{lo:.3f}", "-t", f"{2 * span:.3f}",
+           "-i", str(path), "-filter_complex",
+           f"[0:{video_stream}]scale=192:-2,select='gte(scene,0)',metadata=mode=print:key=lavfi.scene_score",
+           "-an", "-f", "null", "-"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    scores = frame_scores(proc.stderr) if proc.returncode == 0 else []
+    if not scores:
+        return at
+    t, best = max(scores, key=lambda s: s[1])
+    if best <= threshold:
+        return at
+    return round(lo + t - 0.5 / fps, 3)
 
 
 def scan(path: Path, video_stream: int, width: int, height: int, threshold: float = THRESHOLD,

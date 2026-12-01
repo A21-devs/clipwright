@@ -91,3 +91,12 @@ def test_scan_failure_names_the_file(tmp_path: Path):
     bad.write_bytes(b"not a video")
     with pytest.raises(RuntimeError, match="scene detection failed for broken.mp4"):
         scenes.scan(bad, 0, 160, 90)
+
+
+def test_frame_scores_reads_every_frame():
+    from clipwright.scenes import frame_scores
+    err = ("[Parsed_metadata_2 @ 0x1] frame:0 pts:0 pts_time:0\n"
+           "[Parsed_metadata_2 @ 0x1] lavfi.scene_score=0.010\n"
+           "[Parsed_metadata_2 @ 0x1] frame:1 pts:512 pts_time:0.0333\n"
+           "[Parsed_metadata_2 @ 0x1] lavfi.scene_score=0.870\n")
+    assert frame_scores(err) == [(0.0, 0.01), (0.0333, 0.87)]

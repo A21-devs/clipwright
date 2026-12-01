@@ -88,3 +88,42 @@ def test_rerender_without_a_cache_has_no_cuts(tmp_path: Path):
     src = tmp_path / "v.mp4"
     src.write_bytes(b"not a video")
     assert pipeline._saved_cuts(src) == []
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+@pytest.mark.parametrize("cut", [5.0, 5.0333, 5.4])
+def test_refine_puts_the_cut_between_the_right_frames(tmp_path: Path, cut: float):
+    src = tmp_path / "box.mp4"
+    _box_cut_video(src, cut=cut)
+    found = scenes.scan(src, 0, 1280, 720, duration=12)[0]
+    assert len(found) == 1 and abs(found[0] - cut) <= 0.1 + 1e-6  # on the 0.2s grid
+    exact = scenes.refine(src, 0, found[0], 30.0)
+    first_new = round(cut * 30) / 30  # first frame of the new shot
+    assert exact == pytest.approx(first_new - 1 / 60, abs=0.002)
+
+
+def test_refine_keeps_the_time_when_nothing_scores(tmp_path: Path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    src = tmp_path / "still.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=30:d=3",
+                    "-c:v", "libx264", "-preset", "ultrafast", str(src)], check=True)
+    assert scenes.refine(src, 0, 1.4, 30.0) == 1.4
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_reframe_and_cut_are_the_same_frame(tmp_path: Path):
+    # cut between two 5 fps samples: the scan says 5.0, the picture changes at 5.033
+    src = tmp_path / "box.mp4"
+    _box_cut_video(src, cut=5.0333)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=1, min_len=10, max_len=12),
+              render=RenderOptions(layout="follow", encoder="libx264", normalize_audio=False), captions=False)
+    clip = json.loads(run(job, log=lambda _m: None).read_text())["clips"][0]
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(tmp_path / "out" / clip["file"]),
+                          "-vf", "scale=108:192,format=gray", "-f", "rawvideo", "-"],
+                         capture_output=True, check=True).stdout
+    frames = np.frombuffer(raw, np.uint8).reshape(-1, 192, 108).astype(float)
+    jumps = [i for i in range(1, len(frames)) if np.abs(frames[i] - frames[i - 1]).mean() > 30]
+    assert len(jumps) == 1  # was 2: the reframe one frame before the cut, then the cut
