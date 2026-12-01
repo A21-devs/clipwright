@@ -82,3 +82,20 @@ def test_render_speaker_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     size = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0",
                            str(out)], capture_output=True, text=True, check=True).stdout.strip()
     assert size == "1080,1920"
+
+
+def test_speaker_crop_reframes_on_camera_cuts(monkeypatch: pytest.MonkeyPatch):
+    # wide shot for 1.3 s, then a close-up of the left person (#82)
+    wide = [[Face(0.2, 0.2, 0.1, 0.16, 15.0), Face(0.7, 0.2, 0.1, 0.16, 0.3)]] * 13
+    close = [[Face(0.4, 0.1, 0.2, 0.32, 15.0)]] * 27
+    monkeypatch.setattr(speaker, "read_faces", lambda *a, **k: Faces(10.0, wide + close))
+    refined: list[float] = []
+
+    def refine(path: Path, stream: int, at: float, fps: float) -> float:
+        refined.append(at)
+        return at - 0.017  # the real frame, as scenes.refine would find it
+
+    monkeypatch.setattr(render.scenes, "refine", refine)
+    expr = speaker_crop_x(WIDE, 10.0, 14.0, cuts=[3.0, 11.3, 20.0])
+    assert refined == [11.3]  # only the cut inside the clip
+    assert expr is not None and "gte(t,1.283)" in expr and "gte(t,2.000)" not in expr
