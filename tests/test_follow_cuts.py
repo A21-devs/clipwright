@@ -21,15 +21,15 @@ def test_clip_cuts_are_on_the_clips_clock():
     assert clip_cuts([], 0.0, 10.0) == []
 
 
-def _box_cut_video(path: Path, cut: float = 5.0, seconds: int = 12) -> None:
+def _box_cut_video(path: Path, cut: float = 5.0, seconds: int = 12, fps: int = 30) -> None:
     """1280x720: bars with a white box moving around the left, hard cut at `cut` to a brown
     background with the box on the right."""
     graph = (f"[0:v]format=yuv420p[a];[1:v]format=yuv420p[b];[a][b]blend=all_expr='if(lt(T,{cut}),A,B)'[bg];"
              f"[bg][2:v]overlay=x='if(lt(t,{cut}),200+80*sin(t*5),1000+80*sin(t*5))':y='300+80*cos(t*4)'")
     subprocess.run(["ffmpeg", "-v", "error", "-y",
-                    "-f", "lavfi", "-i", f"smptehdbars=s=1280x720:r=30:d={seconds}",
-                    "-f", "lavfi", "-i", f"color=c=0x604020:s=1280x720:r=30:d={seconds}",
-                    "-f", "lavfi", "-i", f"color=c=white:s=100x100:r=30:d={seconds}",
+                    "-f", "lavfi", "-i", f"smptehdbars=s=1280x720:r={fps}:d={seconds}",
+                    "-f", "lavfi", "-i", f"color=c=0x604020:s=1280x720:r={fps}:d={seconds}",
+                    "-f", "lavfi", "-i", f"color=c=white:s=100x100:r={fps}:d={seconds}",
                     "-f", "lavfi", "-i", f"sine=f=300:d={seconds}",
                     "-filter_complex", graph, "-map", "3:a",
                     "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
@@ -127,3 +127,18 @@ def test_reframe_and_cut_are_the_same_frame(tmp_path: Path):
     frames = np.frombuffer(raw, np.uint8).reshape(-1, 192, 108).astype(float)
     jumps = [i for i in range(1, len(frames)) if np.abs(frames[i] - frames[i - 1]).mean() > 30]
     assert len(jumps) == 1  # was 2: the reframe one frame before the cut, then the cut
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_refine_uses_the_real_frame_times_on_variable_frame_rate(tmp_path: Path):
+    # 60 fps source keeping every 3rd frame plus the two around the cut: the average rate is about
+    # 20 fps, but the last old frame is only 1/60 s before the first new one
+    cfr = tmp_path / "cfr.mp4"
+    _box_cut_video(cfr, cut=301 / 60, fps=60)
+    src = tmp_path / "vfr.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(cfr), "-vf",
+                    r"select='not(mod(n\,3))+eq(n\,300)+eq(n\,301)'", "-fps_mode", "passthrough",
+                    "-an", "-c:v", "libx264", "-preset", "ultrafast", str(src)], check=True)
+    exact = scenes.refine(src, 0, 5.0, fps=20.0)
+    assert 5.0 < exact < 301 / 60  # between frame 300 (old shot) and 301 (new shot)

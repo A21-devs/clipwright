@@ -50,8 +50,9 @@ def refine(path: Path, video_stream: int, at: float, fps: float, span: float = 1
 
     `scan` looks at a FPS copy, so its times sit on a 1/FPS grid and can be off by half a step
     either way. This scores every source frame within `span` of `at` and returns the time halfway
-    between the last frame before the cut and the first one after it, so a `gte(t, ...)` step on
-    it changes exactly with the picture, even with half a frame of timestamp jitter. If no frame
+    between the last frame before the cut and the first one after it (their real timestamps, so
+    variable frame rate is fine), so a `gte(t, ...)` step on it changes exactly with the picture.
+    `fps` is only used when the cut is the first frame in the window. If no frame
     in the window scores over `threshold` (a fade, not a cut) `at` comes back unchanged.
     """
     lo = max(0.0, at - span)
@@ -63,10 +64,14 @@ def refine(path: Path, video_stream: int, at: float, fps: float, span: float = 1
     scores = frame_scores(proc.stderr) if proc.returncode == 0 else []
     if not scores:
         return at
-    t, best = max(scores, key=lambda s: s[1])
+    i = max(range(len(scores)), key=lambda k: scores[k][1])
+    t, best = scores[i]
     if best <= threshold:
         return at
-    return round(lo + t - 0.5 / fps, 3)
+    # halfway to the frame before it, from the real timestamps: game recordings are variable
+    # frame rate (14-69 ms apart), so half the average interval can land past the old frame
+    before = scores[i - 1][0] if i > 0 else t - 1.0 / fps
+    return round(lo + (before + t) / 2, 3)
 
 
 def scan(path: Path, video_stream: int, width: int, height: int, threshold: float = THRESHOLD,
