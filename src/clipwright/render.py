@@ -219,6 +219,13 @@ def clip_cuts(cuts: Sequence[float], start: float, end: float) -> list[float]:
     return [round(c - start, 3) for c in sorted(cuts) if start < c < end]
 
 
+def exact_clip_cuts(info: MediaInfo, cuts: Sequence[float], start: float, end: float) -> list[float]:
+    """clip_cuts with each cut moved to its real frame first. The analysis found them on a 5 fps
+    copy, and a crop step has to change with the picture, not up to 0.1 s away from it."""
+    exact = [scenes.refine(info.path, info.video_stream, c, info.fps) for c in cuts if start < c < end]
+    return clip_cuts(exact, start, end)
+
+
 def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Ranges | None = None,
                   size: tuple[int, int] = (W, H), cuts: Sequence[float] = ()) -> str | None:
     """crop x expression that pans toward the action in [start, end], or None when the source is
@@ -230,26 +237,25 @@ def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Range
     if scaled_w <= W + 1:
         return None
     m = motion.read_motion(info.path, info.video_stream, info.width, info.height, start, end - start)
-    # the analysis found the cuts on a 5 fps copy, the step has to land on the real frame
-    exact = [scenes.refine(info.path, info.video_stream, c, info.fps) for c in cuts if start < c < end]
     keys = follow.camera_path(motion.focus(m, window=1.0), step=1.0, window=W / scaled_w,
-                              cuts=clip_cuts(exact, start, end))
+                              cuts=exact_clip_cuts(info, cuts, start, end))
     if keep:
         keys = [(jumpcut.retime(t, keep), c) for t, c in keys]
     return follow.crop_x_expr(keys)
 
 
 def speaker_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Ranges | None = None,
-                   size: tuple[int, int] = (W, H)) -> str | None:
+                   size: tuple[int, int] = (W, H), cuts: Sequence[float] = ()) -> str | None:
     """crop x expression that sits on whoever is talking in [start, end] and cuts between people,
-    or None when the source is already as narrow as the output. Jump cuts are handled like `follow`:
-    both keyframes of a cut map to the same shortened time, so it stays a cut."""
+    or None when the source is already as narrow as the output. `cuts` are the source's camera
+    cuts (absolute), the crop re-picks on each one. Jump cuts are handled like `follow`: both
+    keyframes of a cut map to the same shortened time, so it stays a cut."""
     W, H = size  # noqa: N806
     scaled_w = info.width * H / info.height
     if scaled_w <= W + 1:
         return None
     faces = speaker.read_faces(info.path, info.video_stream, info.width, info.height, start, end - start)
-    keys = speaker.speaker_path(faces, window=W / scaled_w)
+    keys = speaker.speaker_path(faces, window=W / scaled_w, cuts=exact_clip_cuts(info, cuts, start, end))
     if keep:
         keys = [(jumpcut.retime(t, keep), c) for t, c in keys]
     return follow.crop_x_expr(keys)
@@ -289,7 +295,7 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
     """Renders [start, end] of the source to `out`. Returns the crop x expression the follow and
     speaker layouts used (None for the others), so a cover can be cut with the same window.
     on_progress gets the fraction of the clip encoded so far, while ffmpeg runs. `cuts` are the
-    source's scene cut times, the follow layout reframes on them."""
+    source's scene cut times, the follow and speaker layouts reframe on them."""
     # libass paths on Windows need escaping (C\:/...), running in the subtitle's folder
     # with a bare file name avoids that. The name itself also goes into the filter graph,
     # where , ; ' [ ] and : mean something, so anything unusual gets a safe temp name.
@@ -305,7 +311,7 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
     if opts.layout == "follow":
         crop_x = follow_crop_x(info, start, end, keep, size, cuts)
     elif opts.layout == "speaker":
-        crop_x = speaker_crop_x(info, start, end, keep, size)
+        crop_x = speaker_crop_x(info, start, end, keep, size, cuts)
     cmd = build_command(info, start, end, out.resolve(), opts, subtitle_file, gain, crop_x, keep)
     try:
         length = jumpcut.kept_duration(keep) if keep else end - start

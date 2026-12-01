@@ -12,6 +12,7 @@ no model file to download (YuNet is more accurate but needs one). OpenCV is an o
 
 from __future__ import annotations
 
+import math
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
@@ -240,31 +241,61 @@ def talking(faces: Faces, people: list[Track], step: float = 1.0) -> list[list[f
 
 
 def speaker_path(faces: Faces, window: float, step: float = 1.0, min_shot: float = 2.0,
-                 confirm: int = 2) -> Keyframes:
+                 confirm: int = 2, cuts: Sequence[float] = ()) -> Keyframes:
     """Keyframes for the crop centre that sit on whoever is talking and cut (not pan) between
     people. `window` is the crop width as a fraction of the scaled source width.
 
     Starts on whoever talks first (the biggest face if nobody clearly does) and switches when
     someone else clearly talks for `confirm` windows in a row, cutting at the start of that run.
     A one-second "yeah" from the listener doesn't cut away and back, and there's never a second
-    cut within `min_shot` seconds of the last one."""
+    cut within `min_shot` seconds of the last one.
+
+    `cuts` are the source's own camera cuts (clip seconds). An edited podcast cuts between a wide
+    shot and close-ups whenever it likes, and the people in the new shot are somewhere else. At a
+    camera cut the crop always re-picks, right on the cut and whatever min_shot says: whoever
+    clearly talks in the next couple of seconds of the new shot, or the face seen most there. A
+    window with a camera cut in it doesn't make its own speaker decision, the cut does, so a
+    change of speaker near a camera cut lands on the camera cut."""
     if window >= 1.0:
         return [(0.0, 0.5)]
     people = tracks(faces)
     if not people:
         return [(0.0, 0.5)]
     half = window / 2
+    end = len(faces.frames) / faces.fps
 
     def centre(k: int) -> float:
         return min(1.0 - half, max(half, people[k].centre))
 
+    camera = sorted(c for c in cuts if 0 < c < end)
+    span = confirm * step
+
+    def shot_end(t: float) -> float:
+        return min([c for c in camera if c > t] + [end, t + span])
+
     scores = talking(faces, people, step)
     clear = [clear_speaker(s) for s in scores]
-    first = next((k for k in clear if k is not None), max(range(len(people)), key=lambda k: people[k].area))
+    if camera:
+        opening = pick(faces, people, 0.0, shot_end(0.0))
+        first = opening if opening is not None else max(range(len(people)), key=lambda k: people[k].area)
+    else:
+        first = next((k for k in clear if k is not None), max(range(len(people)), key=lambda k: people[k].area))
     cur, last_cut = first, 0.0
     keys: Keyframes = [(0.0, centre(cur))]
+    ci = 0
     for i, k in enumerate(clear):
         t = i * step
+        at = None
+        while ci < len(camera) and camera[ci] < t + step:
+            at = camera[ci]
+            ci += 1
+        if at is not None:
+            new = pick(faces, people, at, shot_end(at))
+            if new is not None and new != cur:
+                keys += [(at, centre(cur)), (at, centre(new))]
+                cur = new
+            last_cut = at
+            continue
         if k is None or k == cur or t - last_cut < min_shot:
             continue
         run = clear[i:i + confirm]
@@ -272,10 +303,37 @@ def speaker_path(faces: Faces, window: float, step: float = 1.0, min_shot: float
             continue  # not long enough (a run cut short by the end of the clip doesn't count either)
         keys += [(t, centre(cur)), (t, centre(k))]
         cur, last_cut = k, t
-    end = len(faces.frames) / faces.fps
     if end > keys[-1][0]:
         keys.append((end, centre(cur)))
     return keys
+
+
+def pick(faces: Faces, people: list[Track], a: float, b: float) -> int | None:
+    """Who to show over [a, b) seconds: the one person clearly talking there, otherwise the one
+    seen in the most frames (then the biggest). None when nobody is seen.
+
+    Used right after a camera cut, so the first frame's mouth change (against the last frame of
+    the old shot) doesn't count."""
+    i0 = max(0, math.ceil(a * faces.fps - 1e-9))
+    i1 = min(len(faces.frames), max(i0 + 1, math.ceil(b * faces.fps - 1e-9)))
+    sums = [0.0] * len(people)
+    counts = [0] * len(people)
+    seen = [0] * len(people)
+    for n, frame in enumerate(faces.frames[i0:i1]):
+        for f in frame:
+            k = track_of(f, people)
+            if k is None:
+                continue
+            seen[k] += 1
+            if n > 0:
+                sums[k] += f.mouth
+                counts[k] += 1
+    if not any(seen):
+        return None
+    k = clear_speaker([s / c if c else 0.0 for s, c in zip(sums, counts, strict=True)])
+    if k is not None:
+        return k
+    return max(range(len(people)), key=lambda j: (seen[j], people[j].area))
 
 
 def clear_speaker(scores: list[float]) -> int | None:

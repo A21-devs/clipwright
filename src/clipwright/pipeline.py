@@ -252,7 +252,7 @@ def _render_one(info: MediaInfo, words: list[transcribe.Word], start: float, end
     """Writes <base><suffix>.ass (if there are words or a hook title) and .srt (if any words are in
     this clip), renders <base><suffix>.mp4 and renders its cover <base><suffix>.jpg. on_progress
     gets the fraction of the encode done. `keep` is the --jumpcut plan when the caller already
-    made one ("plan": make it here). `cuts` are the source's scene cut times, for the follow layout."""
+    made one ("plan": make it here). `cuts` are the source's scene cut times, for the follow and speaker layouts."""
     name = f"{base}{suffix}.mp4"
     if keep == "plan":
         keep = plan_cuts(info, start, end) if opts.jumpcut else None

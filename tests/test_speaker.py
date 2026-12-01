@@ -193,3 +193,61 @@ def test_path_clamps_to_the_frame_and_handles_no_faces():
     assert speaker_path(f, window=0.32)[0] == (0.0, pytest.approx(0.16))
     assert speaker_path(Faces(5.0, [[]] * 10), window=0.32) == [(0.0, 0.5)]
     assert speaker_path(f, window=1.0) == [(0.0, 0.5)]
+
+
+# --- camera cuts (#82) ---------------------------------------------------------------------------
+
+
+def _edit(*shots: tuple[float, list[tuple[float, float]]], fps: float = 10.0) -> Faces:
+    """An edited clip: each shot is (seconds, [(face centre, mouth), ...])."""
+    frames = []
+    for seconds, people in shots:
+        frames += [[_face(c, m) for c, m in people] for _ in range(round(seconds * fps))]
+    return Faces(fps, frames)
+
+
+def test_camera_cut_to_a_close_up_reframes_on_the_cut():
+    # wide shot (left talking) for 1.3 s, then the edit cuts to a close-up of the left person
+    f = _edit((1.3, [(0.25, 15.0), (0.75, 0.3)]), (2.7, [(0.5, 15.0)]))
+    # without the cut it waits for min_shot and shows the side of the close-up until 2.0
+    old = speaker_path(f, window=0.32)
+    assert old[:3] == [(0.0, 0.25), (2.0, 0.25), (2.0, 0.5)]
+    keys = speaker_path(f, window=0.32, cuts=[1.3])
+    assert keys == [(0.0, 0.25), (1.3, 0.25), (1.3, 0.5), (4.0, 0.5)]
+
+
+def test_camera_cut_doesnt_wait_for_min_shot():
+    # R takes over at 4 s, the edit cuts to R's close-up half a second later
+    f = _edit((4.0, [(0.25, 15.0), (0.75, 0.3)]), (0.5, [(0.25, 0.3), (0.75, 15.0)]),
+              (5.5, [(0.55, 15.0)]))
+    keys = speaker_path(f, window=0.32, cuts=[4.5])
+    assert (4.5, pytest.approx(0.55)) in keys
+    assert keys[-1] == (10.0, pytest.approx(0.55))
+
+
+def test_speaker_change_near_a_camera_cut_lands_on_the_cut():
+    # same two seats in both shots (a second camera at the same framing), R starts at 6.0 and the
+    # camera cuts at 6.4: one cut at 6.4 instead of a speaker cut at 6.0 and nothing at 6.4
+    f = _edit((6.0, [(0.25, 15.0), (0.75, 0.3)]), (0.4, [(0.25, 0.3), (0.75, 15.0)]),
+              (5.6, [(0.25, 0.3), (0.75, 15.0)]))
+    keys = speaker_path(f, window=0.32, cuts=[6.4])
+    assert keys == [(0.0, 0.25), (6.4, 0.25), (6.4, 0.75), (12.0, 0.75)]
+
+
+def test_camera_cut_into_a_shot_with_nobody_holds():
+    f = _edit((3.0, [(0.25, 15.0), (0.75, 0.3)]), (3.0, []))
+    keys = speaker_path(f, window=0.32, cuts=[3.0])
+    assert keys == [(0.0, 0.25), (6.0, 0.25)]
+
+
+def test_first_frame_after_a_cut_doesnt_count_as_talking():
+    # the listener's mouth box "changes" a lot on the cut frame (it's compared with the old shot)
+    after = [[_face(0.25, 0.3), _face(0.75, 60.0)]] + [[_face(0.25, 15.0), _face(0.75, 0.3)]] * 19
+    f = Faces(10.0, [[_face(0.5, 15.0, 0.3)]] * 30 + after)
+    keys = speaker_path(f, window=0.32, cuts=[3.0])
+    assert (3.0, pytest.approx(0.25)) in keys and all(c != pytest.approx(0.75) for _, c in keys)
+
+
+def test_cuts_outside_the_clip_change_nothing():
+    f = _podcast("LLLLLLRRRRRRLLLLLL")
+    assert speaker_path(f, window=0.32, cuts=[0.0, 18.0, 40.0]) == speaker_path(f, window=0.32)
