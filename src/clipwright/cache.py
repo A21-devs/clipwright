@@ -11,7 +11,8 @@ and a few settings:
 
 It's tied to the video by size + modification time. If either changes, the whole file is
 ignored. Each section has its own key, so turning captions on later reuses the audio and cuts
-and only runs whisper.
+and only runs whisper. Audio and motion curves carry a full-precision marker so older
+rounded curves can be recomputed without discarding cuts or transcripts.
 
 A cache that can't be read is ignored, and one that can't be written (read-only folder, full
 disk) is skipped. It's an optimisation, never a reason to fail a run.
@@ -83,7 +84,7 @@ class AnalysisCache:
 
     def get_audio(self, hop: float) -> tuple[list[float], bool] | None:
         a = self.data.get("audio")
-        if not isinstance(a, dict) or a.get("hop") != hop:
+        if not isinstance(a, dict) or a.get("hop") != hop or a.get("full_precision") is not True:
             return None
         try:
             return [float(v) for v in a["db"]], bool(a["silent"])
@@ -91,7 +92,7 @@ class AnalysisCache:
             return None
 
     def put_audio(self, hop: float, db: list[float], silent: bool) -> None:
-        self.data["audio"] = {"hop": hop, "db": [round(float(v), 2) for v in db], "silent": silent}
+        self.data["audio"] = {"hop": hop, "db": [float(v) for v in db], "silent": silent, "full_precision": True}
         self._changed.add("audio")
 
     # --- scene cuts --------------------------------------------------------------------------
@@ -117,7 +118,7 @@ class AnalysisCache:
 
     def get_motion(self, fps: int) -> list[float] | None:
         m = self.data.get("motion")
-        if not isinstance(m, dict) or m.get("fps") != fps:
+        if not isinstance(m, dict) or m.get("fps") != fps or m.get("full_precision") is not True:
             return None
         try:
             return [float(v) for v in m["energy"]]
@@ -125,7 +126,7 @@ class AnalysisCache:
             return None
 
     def put_motion(self, fps: int, energy: list[float]) -> None:
-        self.data["motion"] = {"fps": fps, "energy": [round(float(v), 2) for v in energy]}
+        self.data["motion"] = {"fps": fps, "energy": [float(v) for v in energy], "full_precision": True}
         self._changed.add("motion")
 
     # --- transcripts -------------------------------------------------------------------------
