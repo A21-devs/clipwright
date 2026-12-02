@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from clipwright.cache import AnalysisCache, cache_path
+from clipwright.cache import AnalysisCache, cache_path, fingerprint
 from clipwright.transcribe import Word
 
 
@@ -28,7 +28,7 @@ def test_round_trip(video: Path):
     assert c.save()
 
     again = AnalysisCache(video)
-    assert again.get_audio(0.5) == ([-20.12, -50.0], False)
+    assert again.get_audio(0.5) == ([-20.123, -50.0], False)
     assert again.get_cuts(0.35, 5) == [1.5, 20.25]
     assert again.get_words("small", None) == [Word(1.0, 1.4, "héllo")]
 
@@ -75,8 +75,8 @@ def test_unreadable_cache_is_ignored(video: Path, content: str):
 
 def test_damaged_sections_are_treated_as_missing(video: Path):
     c = AnalysisCache(video)
-    c.data.update(audio={"hop": 0.5, "db": "nope"}, cuts={"key": "0.35@5", "times": [None]},
-                  transcripts={"small|auto": [[1, 2]]}, motion={"fps": 5, "energy": ["x"]})
+    c.data.update(audio={"hop": 0.5, "db": "nope", "full_precision": True}, cuts={"key": "0.35@5", "times": [None]},
+                  transcripts={"small|auto": [[1, 2]]}, motion={"fps": 5, "energy": ["x"], "full_precision": True})
     assert c.get_audio(0.5) is None and c.get_cuts(0.35, 5) is None and c.get_words("small", None) is None
     assert c.get_motion(5) is None
 
@@ -86,7 +86,7 @@ def test_motion_round_trips_for_its_fps(video: Path):
     c.put_motion(5, [0.0, 1.234567, 9.0])
     assert c.save()
     again = AnalysisCache(video)
-    assert again.get_motion(5) == [0.0, 1.23, 9.0]
+    assert again.get_motion(5) == [0.0, 1.234567, 9.0]
     assert again.get_motion(10) is None
 
 
@@ -146,3 +146,29 @@ def test_reads_a_cache_saved_under_the_old_name(video: Path):
     # written back under the new name, with the old sections kept
     assert json.loads(cache_path(video).read_text(encoding="utf-8"))["cuts"]
     assert not video.with_name("game.mp4.autoshorts.json").exists()
+
+
+
+def test_old_curves_are_recomputed_but_cuts_and_transcripts_survive(video: Path):
+    cache_path(video).write_text(json.dumps({
+        "version": 1,
+        "source": fingerprint(video),
+        "audio": {"hop": 0.5, "db": [-20.12], "silent": False},
+        "motion": {"fps": 5, "energy": [1.23]},
+        "cuts": {"key": "0.35@5", "times": [2.0]},
+        "transcripts": {"small|auto": [[0, 1, "hi"]]},
+    }), encoding="utf-8")
+
+    cache = AnalysisCache(video)
+    assert cache.get_audio(0.5) is None and cache.get_motion(5) is None
+    assert cache.get_cuts(0.35, 5) == [2.0]
+    assert cache.get_words("small", None) == [Word(0, 1, "hi")]
+    cache.put_audio(0.5, [-20.12345], False)
+    cache.put_motion(5, [1.23456])
+    assert cache.save()
+
+    again = AnalysisCache(video)
+    assert again.get_audio(0.5) == ([-20.12345], False)
+    assert again.get_motion(5) == [1.23456]
+    assert again.get_cuts(0.35, 5) == [2.0]
+    assert again.get_words("small", None) == [Word(0, 1, "hi")]

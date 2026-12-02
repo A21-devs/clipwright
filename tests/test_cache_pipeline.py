@@ -1,6 +1,7 @@
 """analyze() reusing the loudness curve and scene cuts saved next to the video."""
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from clipwright import audio, pipeline, scenes, transcribe
 from clipwright import cache as cache_module
 from clipwright.cache import AnalysisCache, cache_path
 from clipwright.motion import Motion
-from clipwright.probe import MediaInfo
+from clipwright.probe import MediaInfo, probe
 
 
 def info_for(path: Path, has_audio: bool = True) -> MediaInfo:
@@ -67,11 +68,33 @@ def test_second_run_reuses_loudness_and_cuts(video: Path, fakes: Counts):
     second = analyze(video)
     assert (fakes.decodes, fakes.scene_runs) == (1, 1)
     assert second.cuts == first.cuts == (12.0, 31.5)
-    # the cache rounds dB to 2 places, the z-scores barely move
-    assert np.allclose(second.loudness, first.loudness, atol=1e-3)
+    np.testing.assert_array_equal(second.loudness, first.loudness)
     assert second.boundaries == first.boundaries
     assert first.motion is not None and second.motion is not None
-    assert np.allclose(second.motion, first.motion, atol=0.01)
+    np.testing.assert_array_equal(second.motion, first.motion)
+
+
+@pytest.mark.ffmpeg
+def test_generated_video_has_identical_signals_on_cache_hit(tmp_path: Path):
+    source = tmp_path / "tone.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=15:d=12",
+        "-f", "lavfi", "-i", "sine=f=300:d=12",
+        "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(source),
+    ], check=True)
+    info = probe(source)
+    expected, _ = pipeline.analyze(info, pipeline.Job(source=source, captions=False, cache=False), log=lambda _: None)
+    pipeline.analyze(info, pipeline.Job(source=source, captions=False), log=lambda _: None)
+    logs: list[str] = []
+    actual, _ = pipeline.analyze(info, pipeline.Job(source=source, captions=False), log=logs.append)
+
+    assert "reading audio (loudness from the analysis cache)" in logs
+    assert "scene cuts and motion from the analysis cache" in logs
+    assert actual.cuts == expected.cuts
+    assert actual.boundaries == expected.boundaries
+    np.testing.assert_array_equal(actual.loudness, expected.loudness)
+    assert actual.motion is not None and expected.motion is not None
+    np.testing.assert_array_equal(actual.motion, expected.motion)
 
 
 def test_motion_is_on_the_loudness_timeline(video: Path, fakes: Counts):
