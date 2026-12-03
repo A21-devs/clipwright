@@ -9,7 +9,7 @@ from __future__ import annotations
 import subprocess
 import threading
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -115,6 +115,23 @@ class _Meter:
         return np.maximum(db, SILENCE_DB)
 
 
+def _reporting(chunks: Iterable[Int16Array], total: int, on_progress: Callable[[float], None] | None,
+               ) -> Iterator[Int16Array]:
+    """Passes the chunks through, calling on_progress with the share of `total` samples read so far
+    (rising, below 1: the caller reports 1 when it's done)."""
+    if on_progress is None or total <= 0:
+        yield from chunks
+        return
+    read, last = 0, 0.0
+    for chunk in chunks:
+        yield chunk
+        read += len(chunk)
+        f = min(read / total, 0.99)  # the audio can run past the probed duration
+        if f > last:
+            on_progress(f)
+            last = f
+
+
 def _seconds(path: Path) -> float:
     """The container's duration from ffprobe, 0 if it can't tell. Only used to size the sample
     buffer when the caller didn't say how long the audio is."""
@@ -129,31 +146,37 @@ def _seconds(path: Path) -> float:
 
 
 def decode_pcm(path: Path, sample_rate: int = SAMPLE_RATE, start: float | None = None,
-               duration: float | None = None, expected: float | None = None) -> Float32Array:
+               duration: float | None = None, expected: float | None = None,
+               on_progress: Callable[[float], None] | None = None) -> Float32Array:
     """Returns the first audio track (or [start, start + duration) of it) as float32 mono in [-1, 1].
 
     expected: about how many seconds there are (the probed duration), to size the buffer once.
-    Without it or `duration`, ffprobe is asked."""
+    Without it or `duration`, ffprobe is asked. on_progress gets the share of that read so far."""
     if expected is None:
         expected = duration if duration is not None else max(0.0, _seconds(path) - (start or 0.0))
     samples = _Samples(int(expected * sample_rate))
-    for chunk in _pcm_chunks(path, sample_rate, start, duration):
+    for chunk in _reporting(_pcm_chunks(path, sample_rate, start, duration), len(samples.buf), on_progress):
         samples.add(chunk)
     return samples.result()
 
 
 def read_loudness(path: Path, hop: float = 0.5, keep_samples: bool = False, expected: float | None = None,
-                  sample_rate: int = SAMPLE_RATE) -> tuple[FloatArray, Float32Array | None]:
+                  sample_rate: int = SAMPLE_RATE, on_progress: Callable[[float], None] | None = None,
+                  ) -> tuple[FloatArray, Float32Array | None]:
     """loudness_curve(decode_pcm(path)) in one streaming pass, plus the samples when keep_samples
     (for whisper). Without them only a chunk of audio is in memory at a time.
 
     expected: the probed duration in seconds, to size the sample buffer (ffprobe is asked when
-    samples are kept and it isn't given)."""
+    samples are kept and it isn't given). on_progress gets the share of `expected` read so far,
+    and isn't called without an estimate."""
     meter = _Meter(sample_rate, hop)
     samples = None
     if keep_samples:
-        samples = _Samples(int((expected if expected is not None else _seconds(path)) * sample_rate))
-    for chunk in _pcm_chunks(path, sample_rate, None, None):
+        if expected is None:
+            expected = _seconds(path)
+        samples = _Samples(int(expected * sample_rate))
+    total = int((expected or 0.0) * sample_rate)
+    for chunk in _reporting(_pcm_chunks(path, sample_rate, None, None), total, on_progress):
         meter.add(chunk)
         if samples is not None:
             samples.add(chunk)

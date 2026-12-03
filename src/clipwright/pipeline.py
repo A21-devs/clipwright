@@ -96,7 +96,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
             log("reading audio")
             # whisper needs the samples; otherwise only the loudness is kept, a chunk at a time
             db, pcm = audio.read_loudness(info.path, job.hop, keep_samples=_will_transcribe(job, store),
-                                          expected=info.duration)
+                                          expected=info.duration, on_progress=lambda f: progress("audio", f))
             silent = bool(len(db)) and float(np.max(db)) <= audio.SILENCE_DB + 1.0
             if store:
                 store.put_audio(job.hop, db.tolist(), silent)

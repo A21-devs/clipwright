@@ -130,3 +130,27 @@ def test_buffer_from_start_to_the_end_is_sized_for_that_part(tmp_path: Path, mon
     pcm = audio.decode_pcm(video, start=20.0)
     assert abs(len(pcm) - 10 * audio.SAMPLE_RATE) < audio.SAMPLE_RATE // 10
     assert abs(sizes[0] - 10 * audio.SAMPLE_RATE) < audio.SAMPLE_RATE // 10
+
+
+@pytest.mark.ffmpeg
+def test_decode_reports_rising_progress(tmp_path: Path):
+    video = tmp_path / "v.mp4"
+    make_video(video, duration=75)  # three CHUNK_SECONDS reads
+    seen: list[float] = []
+    audio.read_loudness(video, expected=75.0, on_progress=seen.append)
+    assert len(seen) == 3 and seen == sorted(seen) and seen[0] > 0 and seen[-1] <= 0.99
+    assert seen[0] == pytest.approx(30 / 75, abs=0.01)
+    seen.clear()
+    audio.decode_pcm(video, start=15.0, on_progress=seen.append)  # sized from ffprobe minus start
+    assert len(seen) == 2 and seen[0] == pytest.approx(0.5, abs=0.01)
+    seen.clear()
+    audio.read_loudness(video, on_progress=seen.append)  # no estimate, nothing to report against
+    assert seen == []
+
+
+def test_progress_holds_below_one_when_the_audio_runs_long():
+    chunks = [np.zeros(400, dtype=np.int16)] * 4
+    seen: list[float] = []
+    out = list(audio._reporting(chunks, 1000, seen.append))  # 1600 samples against 1000 expected
+    assert len(out) == 4
+    assert seen == [0.4, 0.8, 0.99]  # no repeats once it's capped
