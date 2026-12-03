@@ -135,7 +135,7 @@ def decode_pcm(path: Path, sample_rate: int = SAMPLE_RATE, start: float | None =
     expected: about how many seconds there are (the probed duration), to size the buffer once.
     Without it or `duration`, ffprobe is asked."""
     if expected is None:
-        expected = duration if duration is not None else _seconds(path)
+        expected = duration if duration is not None else max(0.0, _seconds(path) - (start or 0.0))
     samples = _Samples(int(expected * sample_rate))
     for chunk in _pcm_chunks(path, sample_rate, start, duration):
         samples.add(chunk)
