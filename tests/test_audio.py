@@ -1,4 +1,6 @@
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -154,3 +156,29 @@ def test_progress_holds_below_one_when_the_audio_runs_long():
     out = list(audio._reporting(chunks, 1000, seen.append))  # 1600 samples against 1000 expected
     assert len(out) == 4
     assert seen == [0.4, 0.8, 0.99]  # no repeats once it's capped
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize("read", [lambda v, cb: audio.read_loudness(v, expected=75.0, on_progress=cb),
+                                  lambda v, cb: audio.decode_pcm(v, on_progress=cb)])
+def test_a_raising_callback_stops_ffmpeg_right_away(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: Any):
+    video = tmp_path / "v.mp4"
+    make_video(video, duration=75)
+    started: list[subprocess.Popen[bytes]] = []
+    real = subprocess.Popen
+
+    def spy(*a: Any, **k: Any) -> subprocess.Popen[bytes]:
+        proc = real(*a, **k)
+        started.append(proc)
+        return proc
+
+    monkeypatch.setattr(audio.subprocess, "Popen", spy)
+
+    def cancel(_f: float) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt) as held:  # `held` keeps the traceback alive
+        read(video, cancel)
+    assert held.value is not None
+    decode = [p for p in started if "s16le" in p.args]
+    assert len(decode) == 1 and decode[0].poll() is not None

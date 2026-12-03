@@ -9,7 +9,8 @@ from __future__ import annotations
 import subprocess
 import threading
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +31,8 @@ Int16Array = npt.NDArray[np.int16]
 Float32Array = npt.NDArray[np.float32]
 
 
-def _pcm_chunks(path: Path, sample_rate: int, start: float | None, duration: float | None) -> Iterator[Int16Array]:
+def _pcm_chunks(path: Path, sample_rate: int, start: float | None,
+                duration: float | None) -> Generator[Int16Array, None, None]:
     """The first audio track as 16-bit mono at `sample_rate`, CHUNK_SECONDS at a time, straight from
     ffmpeg's stdout so the whole track is never in memory at once."""
     seek = ["-ss", f"{start:.3f}"] if start is not None else []
@@ -155,8 +157,11 @@ def decode_pcm(path: Path, sample_rate: int = SAMPLE_RATE, start: float | None =
     if expected is None:
         expected = duration if duration is not None else max(0.0, _seconds(path) - (start or 0.0))
     samples = _Samples(int(expected * sample_rate))
-    for chunk in _reporting(_pcm_chunks(path, sample_rate, start, duration), len(samples.buf), on_progress):
-        samples.add(chunk)
+    # closed here, not when the frame is freed: an exception from on_progress has to stop ffmpeg
+    # even while something holds the traceback
+    with closing(_pcm_chunks(path, sample_rate, start, duration)) as chunks:
+        for chunk in _reporting(chunks, len(samples.buf), on_progress):
+            samples.add(chunk)
     return samples.result()
 
 
@@ -176,10 +181,11 @@ def read_loudness(path: Path, hop: float = 0.5, keep_samples: bool = False, expe
             expected = _seconds(path)
         samples = _Samples(int(expected * sample_rate))
     total = int((expected or 0.0) * sample_rate)
-    for chunk in _reporting(_pcm_chunks(path, sample_rate, None, None), total, on_progress):
-        meter.add(chunk)
-        if samples is not None:
-            samples.add(chunk)
+    with closing(_pcm_chunks(path, sample_rate, None, None)) as chunks:
+        for chunk in _reporting(chunks, total, on_progress):
+            meter.add(chunk)
+            if samples is not None:
+                samples.add(chunk)
     return meter.result(), samples.result() if samples is not None else None
 
 
