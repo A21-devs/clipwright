@@ -329,6 +329,85 @@ def _write_manifest(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+# what a clip is made of on disk: <stem>_clipNN<ext>, rendered as <stem>_clipNN.tmp<ext> first
+CLIP_EXTS = (".mp4", ".ass", ".srt", ".jpg", ".txt")
+
+
+def _render_clips(job: Job, info: MediaInfo, sig: segment.Signals, words: list[transcribe.Word],
+                  clips: list[segment.Clip], out_dir: Path, stem: str, log: Log,
+                  progress: Progress) -> list[dict[str, Any]]:
+    """Renders every clip to its temp names (<stem>_clipNN.tmp.*) and returns the manifest entries,
+    which already use the final names. `clips` is updated in place when --jumpcut lengthens one."""
+    results: list[dict[str, Any]] = []
+    copy = job.copy  # set to None after a failure that would repeat on every clip
+    for i, clip in enumerate(clips, 1):
+        why = ", ".join(clip.reasons)
+        log(f"[{i}/{len(clips)}] {clip.start:7.1f}s - {clip.end:7.1f}s  score {clip.score:5.2f}  {why}")
+        t = time.perf_counter()
+        keep: jumpcut.Ranges | None | Literal["plan"] = "plan"
+        if job.render.jumpcut:
+            # before the copy and the render, so both see the range that's actually used
+            clip, keep = _fit_jumpcut(info, clip, clips, job.clips, sig.boundaries, log)
+            clips[i - 1] = clip  # the next clip's room and the --explain report use the new range
+        post: dict[str, Any] | None = None
+        if copy:  # before the render, so a --hook can use the AI title
+            post, ok = _post_copy(job, words, clip.start, clip.end, log)
+            if not ok:
+                copy = None
+                log("         skipping titles for the rest of the clips")
+        hook = None
+        if job.render.hook:
+            hook = str(post["title"]) if post else hook_text(words, clip.start, clip.end)
+        base = f"{stem}_clip{i:02d}"
+        r = _render_one(info, words, clip.start, clip.end, out_dir, base, job.render, suffix=".tmp", log=log,
+                        hook=hook, on_progress=_clip_share(progress, i - 1, len(clips)), keep=keep,
+                        cuts=sig.cuts)
+        name = f"{base}.mp4"  # what it's called once _swap_in has moved it
+        # round once, so the log and the review page (which reads the manifest) show the same number
+        length = round(r.length, 2)
+        cut = clip.duration - length
+        log(f"         rendered {name} in {time.perf_counter() - t:.1f}s"
+            + (f", cut {cut:.1f}s of pauses ({length:.1f}s left)" if cut > 0.05 else ""))
+        if cut > 0.05 and length < job.clips.min_len - 0.05:
+            # _fit_jumpcut lengthens short clips, so this only happens when there was no room
+            # left before the neighbouring clips or the ends of the video.
+            log(f"         warning: {name} is {length:.1f}s after cutting pauses, under --min {job.clips.min_len:g}s")
+        entry = {**asdict(clip), "file": name, "subtitles": f"{base}.ass" if r.subtitles else None,
+                 "srt": f"{base}.srt" if r.srt else None, "thumbnail": f"{base}.jpg" if r.thumbnail else None,
+                 "length": length}
+        if job.copy:
+            entry["copy"] = post
+            entry["post"] = None
+            if post:
+                _write_post(out_dir / f"{base}.tmp.txt", post)
+                entry["post"] = f"{base}.txt"
+        if hook:
+            entry["hook"] = hook
+        results.append(entry)
+        progress("render", i / len(clips))
+    return results
+
+
+def _remove_temp_clips(out_dir: Path, stem: str) -> None:
+    """Deletes this video's <stem>_clipNN.tmp.* files."""
+    pattern = re.compile(re.escape(stem) + r"_clip\d{2,}\.tmp(" + "|".join(map(re.escape, CLIP_EXTS)) + ")")
+    for f in out_dir.iterdir():
+        if pattern.fullmatch(f.name):
+            f.unlink(missing_ok=True)
+
+
+def _swap_in(out_dir: Path, bases: list[str]) -> None:
+    """Moves each <base>.tmp<ext> over <base><ext>. An <ext> the new clip doesn't have (no words
+    for an .srt, no title for a .txt) is deleted, the old one belongs to a different clip."""
+    for base in bases:
+        for ext in CLIP_EXTS:
+            tmp, final = out_dir / f"{base}.tmp{ext}", out_dir / f"{base}{ext}"
+            if tmp.exists():
+                os.replace(tmp, final)
+            else:
+                final.unlink(missing_ok=True)
+
+
 def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     info = probe(job.source)
     log(f"{info.path.name}: {info.duration / 60:.1f} min, {info.width}x{info.height} @ {info.fps:.0f}fps")
@@ -349,58 +428,24 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     out_dir = job.out_dir or info.path.with_name(f"{info.path.stem}_shorts")
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = info.path.stem
-    removed = remove_stale_clips(out_dir, stem, keep=len(clips))
-    if removed:
-        log(f"removed {removed} clip file(s) left over from an earlier run")
+    _remove_temp_clips(out_dir, stem)  # from a run that was killed before it could clean up
     words_file = None
     if words:
         words_file = f"{stem}_words.json"
         transcribe.save_words(words, out_dir / words_file)
-    results = []
     progress("render", 0.0)
-    copy = job.copy  # set to None after a failure that would repeat on every clip
-    for i, clip in enumerate(clips, 1):
-        why = ", ".join(clip.reasons)
-        log(f"[{i}/{len(clips)}] {clip.start:7.1f}s - {clip.end:7.1f}s  score {clip.score:5.2f}  {why}")
-        t = time.perf_counter()
-        keep: jumpcut.Ranges | None | Literal["plan"] = "plan"
-        if job.render.jumpcut:
-            # before the copy and the render, so both see the range that's actually used
-            clip, keep = _fit_jumpcut(info, clip, clips, job.clips, sig.boundaries, log)
-            clips[i - 1] = clip  # the next clip's room and the --explain report use the new range
-        post: dict[str, Any] | None = None
-        if copy:  # before the render, so a --hook can use the AI title
-            post, ok = _post_copy(job, words, clip.start, clip.end, log)
-            if not ok:
-                copy = None
-                log("         skipping titles for the rest of the clips")
-        hook = None
-        if job.render.hook:
-            hook = str(post["title"]) if post else hook_text(words, clip.start, clip.end)
-        r = _render_one(info, words, clip.start, clip.end, out_dir, f"{stem}_clip{i:02d}", job.render, log=log,
-                        hook=hook, on_progress=_clip_share(progress, i - 1, len(clips)), keep=keep,
-                        cuts=sig.cuts)
-        name = r.file
-        # round once, so the log and the review page (which reads the manifest) show the same number
-        length = round(r.length, 2)
-        cut = clip.duration - length
-        log(f"         rendered {name} in {time.perf_counter() - t:.1f}s"
-            + (f", cut {cut:.1f}s of pauses ({length:.1f}s left)" if cut > 0.05 else ""))
-        if cut > 0.05 and length < job.clips.min_len - 0.05:
-            # _fit_jumpcut lengthens short clips, so this only happens when there was no room
-            # left before the neighbouring clips or the ends of the video.
-            log(f"         warning: {name} is {length:.1f}s after cutting pauses, under --min {job.clips.min_len:g}s")
-        entry = {**asdict(clip), "file": name, "subtitles": r.subtitles, "srt": r.srt,
-                 "thumbnail": r.thumbnail, "length": length}
-        if job.copy:
-            entry["copy"] = post
-            entry["post"] = None
-            if post:
-                entry["post"] = _write_post(out_dir / f"{stem}_clip{i:02d}.txt", post)
-        if hook:
-            entry["hook"] = hook
-        results.append(entry)
-        progress("render", i / len(clips))
+    # Every clip is rendered to <base>.tmp.* and only swapped in once they're all done, so a run
+    # that's stopped (Ctrl+C, a cancelled MCP call, a failed encode) leaves the folder as the last
+    # finished run had it instead of a truncated clip its manifest still points at.
+    try:
+        results = _render_clips(job, info, sig, words, clips, out_dir, stem, log, progress)
+    except BaseException:
+        _remove_temp_clips(out_dir, stem)
+        raise
+    _swap_in(out_dir, [f"{stem}_clip{i:02d}" for i in range(1, len(clips) + 1)])
+    removed = remove_stale_clips(out_dir, stem, keep=len(clips))
+    if removed:
+        log(f"removed {removed} clip file(s) left over from an earlier run")
 
     # after the renders, so it shows the lengths after --jumpcut like the log and manifest do
     report_path = out_dir / f"{stem}_explain.html"
