@@ -24,6 +24,10 @@ from pathlib import Path
 HEARTBEAT = 30.0     # seconds between touches of a held lock file
 STALE_AFTER = 120.0  # a lock file untouched this long belongs to a process that's gone
 POLL = 0.25          # seconds between tries while another process holds it
+# Windows refuses to create a file while the last one by that name is still being deleted
+# (another process had a handle open when it was unlinked) with PermissionError. That's over in
+# moments; one that lasts this long is a folder we really can't write to.
+DENIED_FOR = 5.0
 
 
 def _try_create(path: Path) -> bool:
@@ -39,8 +43,8 @@ def _try_create(path: Path) -> bool:
 def _is_stale(path: Path, now: float) -> bool:
     try:
         return now - path.stat().st_mtime > STALE_AFTER
-    except FileNotFoundError:
-        return False  # released meanwhile, the next try creates it
+    except OSError:
+        return False  # released meanwhile (or being deleted), the next try creates it
 
 
 def _heartbeat(path: Path, stop: threading.Event) -> None:
@@ -56,7 +60,22 @@ def hold(path: Path, on_wait: Callable[[], None] | None = None,
     has it. on_wait is called once if it has to wait; check is called between tries and may
     raise to give up (a cancelled MCP call)."""
     waited = False
-    while not _try_create(path):
+    denied_since: float | None = None
+    while True:
+        try:
+            if _try_create(path):
+                break
+            denied_since = None
+        except PermissionError:
+            now = time.monotonic()
+            if denied_since is None:
+                denied_since = now
+            elif now - denied_since > DENIED_FOR:
+                raise
+            if check is not None:
+                check()
+            time.sleep(POLL)
+            continue
         if _is_stale(path, time.time()):
             with contextlib.suppress(OSError):
                 path.unlink()

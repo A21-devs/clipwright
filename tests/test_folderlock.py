@@ -109,3 +109,65 @@ def test_holder_keeps_the_lock_fresh(tmp_path: Path, monkeypatch: pytest.MonkeyP
         os.utime(lock, (old, old))
         time.sleep(0.3)
         assert time.time() - lock.stat().st_mtime < 1.0
+
+
+def test_a_brief_permission_error_is_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # what Windows does while the previous holder's file is still being deleted
+    monkeypatch.setattr(folderlock, "POLL", 0.01)
+    real = folderlock._try_create
+    denied = [0]
+
+    def flaky(path: Path) -> bool:
+        if denied[0] < 3:
+            denied[0] += 1
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(folderlock, "_try_create", flaky)
+    with folderlock.hold(tmp_path / "x.lock"):
+        assert (tmp_path / "x.lock").exists()
+    assert denied[0] == 3
+
+
+def test_a_lasting_permission_error_is_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(folderlock, "POLL", 0.01)
+    monkeypatch.setattr(folderlock, "DENIED_FOR", 0.2)
+
+    def denied(path: Path) -> bool:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(folderlock, "_try_create", denied)
+    t = time.perf_counter()
+    with pytest.raises(PermissionError), folderlock.hold(tmp_path / "x.lock"):
+        pass
+    assert 0.2 <= time.perf_counter() - t < 2.0
+
+
+def test_many_threads_take_turns_without_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import threading
+
+    monkeypatch.setattr(folderlock, "POLL", 0.001)
+    lock = tmp_path / "x.lock"
+    errors: list[BaseException] = []
+    inside, peak, done = [0], [0], [0]
+    guard = threading.Lock()
+
+    def worker() -> None:
+        for _ in range(50):
+            try:
+                with folderlock.hold(lock):
+                    with guard:
+                        inside[0] += 1
+                        peak[0] = max(peak[0], inside[0])
+                    with guard:
+                        inside[0] -= 1
+                        done[0] += 1
+            except Exception as e:
+                errors.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == [] and done[0] == 300 and peak[0] == 1
