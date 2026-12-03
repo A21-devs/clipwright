@@ -140,7 +140,8 @@ def test_a_lasting_permission_error_is_raised(tmp_path: Path, monkeypatch: pytes
     t = time.perf_counter()
     with pytest.raises(PermissionError), folderlock.hold(tmp_path / "x.lock"):
         pass
-    assert 0.2 <= time.perf_counter() - t < 2.0
+    # hold() times it with time.monotonic(), which ticks every ~16 ms on Windows
+    assert 0.15 <= time.perf_counter() - t < 2.0
 
 
 def test_many_threads_take_turns_without_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
