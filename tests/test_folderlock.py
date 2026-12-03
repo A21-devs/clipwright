@@ -1,0 +1,111 @@
+"""folderlock: one holder at a time, across processes."""
+
+import os
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+from clipwright import folderlock
+
+# A second Python process that downloads through download.download with yt-dlp replaced by a
+# slow fake, and logs when it was inside. Same as serve and `clipwright mcp` both fetching a link.
+CHILD = textwrap.dedent("""
+    import sys, time
+    from pathlib import Path
+    from clipwright import download
+
+    folder, log, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+
+    def fake_ytdlp(url, folder, log_, on_progress, subtitles):
+        video = folder / "Talk [abc].mp4"
+        with open(log, "a") as f:
+            f.write(f"{name} in {time.time()} {'reuse' if video.exists() else 'fetch'}\\n")
+        if not video.exists():
+            part = video.with_name(video.name + ".part")
+            part.write_bytes(b"x")
+            time.sleep(1.0)  # yt-dlp writing the .part file
+            part.replace(video)
+        with open(log, "a") as f:
+            f.write(f"{name} out {time.time()}\\n")
+        return video
+
+    download.available = lambda: True
+    download._download = fake_ytdlp
+    waited = []
+    download.download("https://example.com/v", folder, log=lambda m: None, on_wait=lambda: waited.append(1))
+    with open(log, "a") as f:
+        f.write(f"{name} waited {len(waited)}\\n")
+""")
+
+
+def test_two_processes_download_into_one_folder_one_at_a_time(tmp_path: Path):
+    folder, log = tmp_path / "downloads", tmp_path / "log.txt"
+    folder.mkdir()
+    procs = [subprocess.Popen([sys.executable, "-c", CHILD, str(folder), str(log), name]) for name in ("a", "b")]
+    for p in procs:
+        assert p.wait(timeout=60) == 0
+    lines = [line.split() for line in log.read_text().splitlines()]
+    events = sorted((float(t), who, what) for who, what, t, *_ in (ln for ln in lines if ln[1] in ("in", "out")))
+    # in, out, in, out: never both inside
+    assert [what for _, _, what in events] == ["in", "out", "in", "out"]
+    assert events[0][1] == events[1][1] and events[2][1] == events[3][1]
+    modes = [ln[3] for ln in lines if ln[1] == "in"]
+    assert sorted(modes) == ["fetch", "reuse"]  # the second one found the finished file
+    waited = {ln[0]: int(ln[2]) for ln in lines if ln[1] == "waited"}
+    assert sorted(waited.values()) == [0, 1]
+    assert not (folder / ".clipwright-download.lock").exists()
+    assert sorted(p.name for p in folder.iterdir()) == ["Talk [abc].mp4"]
+
+
+def test_lock_file_is_removed_after_an_error(tmp_path: Path):
+    lock = tmp_path / "x.lock"
+    with pytest.raises(RuntimeError), folderlock.hold(lock):
+        assert lock.read_text().strip() == str(os.getpid())
+        raise RuntimeError("download failed")
+    assert not lock.exists()
+
+
+def test_a_stale_lock_is_taken_over(tmp_path: Path):
+    lock = tmp_path / "x.lock"
+    lock.write_text("99999\n")
+    old = time.time() - folderlock.STALE_AFTER - 5
+    os.utime(lock, (old, old))
+    waits: list[int] = []
+    t = time.perf_counter()
+    with folderlock.hold(lock, on_wait=lambda: waits.append(1)):
+        assert lock.read_text().strip() == str(os.getpid())
+    assert waits == [] and time.perf_counter() - t < 1.0
+
+
+def test_waiting_can_be_given_up(tmp_path: Path):
+    lock = tmp_path / "x.lock"
+    lock.write_text("someone else\n")  # fresh, so it's held
+    waits: list[int] = []
+    checks: list[int] = []
+
+    class Cancelled(Exception):
+        pass
+
+    def check() -> None:
+        checks.append(1)
+        if len(checks) == 3:
+            raise Cancelled
+
+    with pytest.raises(Cancelled), folderlock.hold(lock, on_wait=lambda: waits.append(1), check=check):
+        pass
+    assert waits == [1] and len(checks) == 3
+    assert lock.read_text() == "someone else\n"  # not ours to remove
+
+
+def test_holder_keeps_the_lock_fresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(folderlock, "HEARTBEAT", 0.05)
+    lock = tmp_path / "x.lock"
+    with folderlock.hold(lock):
+        old = time.time() - 1000
+        os.utime(lock, (old, old))
+        time.sleep(0.3)
+        assert time.time() - lock.stat().st_mtime < 1.0
