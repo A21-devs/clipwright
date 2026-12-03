@@ -51,6 +51,25 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest -q
 
+  package:
+    # what the release job uploads: catches a broken build or metadata PyPI would reject before
+    # a tag is pushed, and that the wheel installs on its own and keeps the review page's HTML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv build
+      - run: uvx twine check --strict dist/*
+      - name: Install the wheel in a clean venv
+        run: |
+          uv venv /tmp/wheel-venv
+          VIRTUAL_ENV=/tmp/wheel-venv uv pip install dist/*.whl
+          cd /tmp
+          /tmp/wheel-venv/bin/clipwright --version
+          /tmp/wheel-venv/bin/python -c "import importlib.resources as r; assert r.files('clipwright').joinpath('web/index.html').is_file()"
+
   docker:
     runs-on: ubuntu-latest
     steps:
