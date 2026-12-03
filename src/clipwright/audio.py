@@ -115,25 +115,44 @@ class _Meter:
         return np.maximum(db, SILENCE_DB)
 
 
+def _seconds(path: Path) -> float:
+    """The container's duration from ffprobe, 0 if it can't tell. Only used to size the sample
+    buffer when the caller didn't say how long the audio is."""
+    proc = subprocess.run(
+        [require("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True,
+    )
+    try:
+        return max(0.0, float(proc.stdout.strip()))
+    except ValueError:
+        return 0.0
+
+
 def decode_pcm(path: Path, sample_rate: int = SAMPLE_RATE, start: float | None = None,
                duration: float | None = None, expected: float | None = None) -> Float32Array:
     """Returns the first audio track (or [start, start + duration) of it) as float32 mono in [-1, 1].
 
-    expected: about how many seconds there are (the probed duration), to size the buffer once."""
-    samples = _Samples(int((expected if expected is not None else duration or 0.0) * sample_rate))
+    expected: about how many seconds there are (the probed duration), to size the buffer once.
+    Without it or `duration`, ffprobe is asked."""
+    if expected is None:
+        expected = duration if duration is not None else _seconds(path)
+    samples = _Samples(int(expected * sample_rate))
     for chunk in _pcm_chunks(path, sample_rate, start, duration):
         samples.add(chunk)
     return samples.result()
 
 
-def read_loudness(path: Path, hop: float = 0.5, keep_samples: bool = False, expected: float = 0.0,
+def read_loudness(path: Path, hop: float = 0.5, keep_samples: bool = False, expected: float | None = None,
                   sample_rate: int = SAMPLE_RATE) -> tuple[FloatArray, Float32Array | None]:
     """loudness_curve(decode_pcm(path)) in one streaming pass, plus the samples when keep_samples
     (for whisper). Without them only a chunk of audio is in memory at a time.
 
-    expected: the probed duration in seconds, to size the sample buffer."""
+    expected: the probed duration in seconds, to size the sample buffer (ffprobe is asked when
+    samples are kept and it isn't given)."""
     meter = _Meter(sample_rate, hop)
-    samples = _Samples(int(expected * sample_rate)) if keep_samples else None
+    samples = None
+    if keep_samples:
+        samples = _Samples(int((expected if expected is not None else _seconds(path)) * sample_rate))
     for chunk in _pcm_chunks(path, sample_rate, None, None):
         meter.add(chunk)
         if samples is not None:

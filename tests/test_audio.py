@@ -94,3 +94,22 @@ def test_unreadable_audio_raises_with_ffmpegs_message(tmp_path: Path):
         audio.decode_pcm(bad)
     with pytest.raises(RuntimeError, match="could not read the audio of bad.mp4"):
         audio.read_loudness(bad)
+
+
+@pytest.mark.ffmpeg
+def test_buffer_is_sized_from_ffprobe_when_no_length_is_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    video = tmp_path / "v.mp4"
+    make_video(video, duration=40)
+    sizes: list[int] = []
+    real = audio._Samples.__init__
+
+    def spy(self: audio._Samples, expected: int) -> None:
+        sizes.append(expected)
+        real(self, expected)
+
+    monkeypatch.setattr(audio._Samples, "__init__", spy)
+    pcm = audio.decode_pcm(video)
+    _db, kept = audio.read_loudness(video, keep_samples=True)
+    assert kept is not None and np.array_equal(kept, pcm)
+    assert len(sizes) == 2 and all(abs(n - 40 * audio.SAMPLE_RATE) < audio.SAMPLE_RATE for n in sizes)
+    assert audio._seconds(tmp_path / "missing.mp4") == 0.0
