@@ -537,7 +537,7 @@ def fake_link_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[
     from clipwright import download
     langs: list[str | None] = []
 
-    def fetch(url: str, folder: Path, log: Any, on_progress: Any, subtitles: str | None) -> Path:
+    def fetch(url: str, folder: Path, log: Any, on_progress: Any, subtitles: str | None, **_k: Any) -> Path:
         langs.append(subtitles)
         on_progress(0.5)
         folder.mkdir(parents=True, exist_ok=True)
@@ -590,7 +590,7 @@ def test_a_slow_download_does_not_hold_up_a_local_file(tmp_path: Path, monkeypat
     gate = threading.Event()
     real = download.download
 
-    def slow(url: str, folder: Path, log: Any, on_progress: Any, subtitles: str | None) -> Path:
+    def slow(url: str, folder: Path, log: Any, on_progress: Any, subtitles: str | None, **_k: Any) -> Path:
         assert gate.wait(5)
         return real(url, folder, log, on_progress, subtitles)
 
@@ -626,7 +626,7 @@ def test_failed_download_ends_in_error_and_frees_the_folder(tmp_path: Path, monk
     import threading
     gate = threading.Event()
 
-    def broken(url: str, folder: Path, log: Any, on_progress: Any, subtitles: str | None) -> Path:
+    def broken(url: str, folder: Path, log: Any, on_progress: Any, subtitles: str | None, **_k: Any) -> Path:
         assert gate.wait(5)
         raise download.DownloadError("Video unavailable")
 

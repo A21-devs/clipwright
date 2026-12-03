@@ -295,7 +295,8 @@ class App:
         assert job.url is not None
         lang = (job.language or "en") if job.captions else None
         path = download.download(job.url, self.downloads, log=st.add_log,
-                                 on_progress=lambda f: st.set_progress("download", f), subtitles=lang)
+                                 on_progress=lambda f: st.set_progress("download", f), subtitles=lang,
+                                 on_wait=lambda: st.add_log(f"waiting for another download into {self.downloads}"))
         out_dir = job.out_dir or path.with_name(f"{path.stem}_shorts")
         st.video = str(path)
         st.job = replace(job, source=path, out_dir=out_dir, srt=sidecar(path) if job.captions else None)

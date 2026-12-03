@@ -226,7 +226,7 @@ def test_note_stays_above_the_last_step():
 
 
 def _fake_download(tmp_path: Path, calls: list[dict], srt: bool = True):
-    def fake(url: str, folder: Path, log=print, on_progress=None, subtitles=None) -> Path:
+    def fake(url: str, folder: Path, log=print, on_progress=None, subtitles=None, **_k) -> Path:
         calls.append({"url": url, "folder": folder, "subtitles": subtitles})
         folder.mkdir(parents=True, exist_ok=True)
         video = folder / "Talk [abc].mp4"
@@ -305,6 +305,7 @@ def test_downloads_into_one_folder_run_one_at_a_time(tmp_path: Path, monkeypatch
     guard = threading.Lock()
 
     def slow(url: str, folder: Path, log=print, on_progress=None, subtitles=None) -> Path:
+        # stands in for yt-dlp: download.download's lock file is what keeps these apart
         with guard:
             active[folder] = active.get(folder, 0) + 1
             peak[folder] = max(peak.get(folder, 0), active[folder])
@@ -319,7 +320,7 @@ def test_downloads_into_one_folder_run_one_at_a_time(tmp_path: Path, monkeypatch
         video.write_bytes(b"x")
         return video
 
-    monkeypatch.setattr(download, "download", slow)
+    monkeypatch.setattr(download, "_download", slow)
     monkeypatch.setattr(pipeline, "run", _fake_run(tmp_path))
     notes: list[list[str]] = [[] for _ in range(4)]
     folders = [tmp_path / "a", tmp_path / "a", tmp_path / "a", tmp_path / "b"]
