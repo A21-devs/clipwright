@@ -243,11 +243,14 @@ def test_rerender_reports_progress_and_a_raising_callback_keeps_the_old_clip(tmp
     job = Job(source=src, out_dir=out, clips=Options(count=1, min_len=10, max_len=15),
               render=RenderOptions(encoder="libx264", layout="fit"), captions=False)
     manifest = run(job, log=lambda _m: None)
-    clip = out / json.loads(manifest.read_text())["clips"][0]["file"]
+    first = json.loads(manifest.read_text())["clips"][0]
+    clip = out / first["file"]
     before = clip.read_bytes()
+    # a range that isn't the one it already has, or the re-render could come out byte-identical
+    start = 2.0 if abs(first["start"] - 2.0) > 1 else 20.0
 
     seen: list[tuple[str, float]] = []
-    rerender_clip(manifest, 1, 5.0, 20.0, log=lambda _m: None, progress=lambda s, f: seen.append((s, f)))
+    rerender_clip(manifest, 1, start, start + 15, log=lambda _m: None, progress=lambda s, f: seen.append((s, f)))
     assert seen and {s for s, _ in seen} == {"render"} and seen[-1][1] > 0.5
     assert clip.read_bytes() != before
     after_first = clip.read_bytes()
@@ -259,7 +262,7 @@ def test_rerender_reports_progress_and_a_raising_callback_keeps_the_old_clip(tmp
         raise Cancelled
 
     with pytest.raises(Cancelled):
-        rerender_clip(manifest, 1, 8.0, 22.0, log=lambda _m: None, progress=cancel)
+        rerender_clip(manifest, 1, start + 3, start + 17, log=lambda _m: None, progress=cancel)
     assert clip.read_bytes() == after_first
     assert not list(out.glob("*.tmp.*"))
-    assert json.loads(manifest.read_text())["clips"][0]["start"] == 5.0
+    assert json.loads(manifest.read_text())["clips"][0]["start"] == start
