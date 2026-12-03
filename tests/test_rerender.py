@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -266,3 +267,56 @@ def test_rerender_reports_progress_and_a_raising_callback_keeps_the_old_clip(tmp
     assert clip.read_bytes() == after_first
     assert not list(out.glob("*.tmp.*"))
     assert json.loads(manifest.read_text())["clips"][0]["start"] == start
+
+
+def test_a_stopped_run_leaves_the_last_finished_run_alone(tmp_path: Path):
+    src = tmp_path / "v.mp4"
+    make_video(src, duration=60)
+    out = tmp_path / "out"
+    job = Job(source=src, out_dir=out, clips=Options(count=2, min_len=10, max_len=15),
+              render=RenderOptions(encoder="libx264", layout="fit"), captions=False)
+    manifest = run(job, log=lambda _m: None)
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+
+    class Stopped(BaseException):
+        pass
+
+    def stop_in_the_second_clip(stage: str, f: float) -> None:
+        if stage == "render" and 0.6 < f < 0.9:
+            raise Stopped
+
+    with pytest.raises(Stopped):
+        run(job, log=lambda _m: None, progress=stop_in_the_second_clip)
+    # clip 1 was already re-encoded and clip 2 half way, but nothing was swapped in
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+    assert all(probe(out / c["file"]).duration > 9 for c in json.loads(manifest.read_text())["clips"])
+
+
+def test_swap_in_replaces_and_drops_what_the_new_clip_lacks(tmp_path: Path):
+    for name in ("v_clip01.mp4", "v_clip01.srt", "v_clip01.txt", "v_clip01.jpg"):
+        (tmp_path / name).write_text("old")
+    (tmp_path / "v_clip01.tmp.mp4").write_text("new")
+    (tmp_path / "v_clip01.tmp.jpg").write_text("new")
+    (tmp_path / "other_clip01.srt").write_text("someone else's")
+    pipeline._swap_in(tmp_path, ["v_clip01"])
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["other_clip01.srt", "v_clip01.jpg", "v_clip01.mp4"]
+    assert (tmp_path / "v_clip01.mp4").read_text() == "new"
+
+
+def test_leftover_temp_clips_are_removed_by_the_next_run(tmp_path: Path):
+    names = ["v_clip01.tmp.mp4", "v_clip12.tmp.ass", "v_clip01.mp4", "v_clip01.tmp.mp4.part",
+             "vv_clip01.tmp.mp4", "v_clip1.tmp.mp4", "manifest.json.tmp"]
+    for name in names:
+        (tmp_path / name).write_text("x")
+    pipeline._remove_temp_clips(tmp_path, "v")
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(names[2:])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to delete an open file")
+def test_temp_clips_still_open_elsewhere_are_skipped(tmp_path: Path):
+    names = ["v_clip01.tmp.mp4", "v_clip02.tmp.mp4", "v_clip03.tmp.ass"]
+    for name in names:
+        (tmp_path / name).write_bytes(b"x")
+    with open(tmp_path / "v_clip02.tmp.mp4", "rb"):  # like ffmpeg still writing a re-render
+        pipeline._remove_temp_clips(tmp_path, "v")
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["v_clip02.tmp.mp4"]
