@@ -294,3 +294,12 @@ def test_samples_are_only_kept_when_whisper_will_run(video: Path, fakes: Counts,
     captioned(video)  # fills the cache with the transcript
     captioned(video, hop=0.25)  # loudness has to be read again, the transcript is cached
     assert kept == [False, True, True, False]
+
+
+def test_audio_stage_moves_while_decoding(video: Path, fakes: Counts):
+    events: list[tuple[str, float]] = []
+    pipeline.analyze(info_for(video), pipeline.Job(source=video, captions=False), log=lambda _m: None,
+                     progress=lambda s, f: events.append((s, f)))
+    seen = [f for s, f in events if s == "audio"]
+    # 60 s of fake audio in two 30 s chunks
+    assert seen == [0.0, pytest.approx(0.5), pytest.approx(0.99), 1.0]
