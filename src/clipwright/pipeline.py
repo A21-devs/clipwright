@@ -441,14 +441,14 @@ def check_layout(layout: object) -> Layout:
 
 
 def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = print,
-                  layout: str | None = None) -> dict[str, Any]:
+                  layout: str | None = None, progress: Progress = _no_progress) -> dict[str, Any]:
     """Re-renders clip number n (1-based) of a finished run over [start, end] and updates manifest.json.
 
     `layout` changes the layout of this clip only. It's saved on the clip's entry, so later
     re-renders of it (a trim on the review page) keep it; other clips keep the run's layout.
 
     Renders to a temp name first and swaps it in at the end, so a failed render leaves the old clip
-    (and its captions) as they were.
+    (and its captions) as they were. progress gets ("render", fraction) while it encodes.
     """
     data = json.loads(manifest.read_text(encoding="utf-8"))
     clips = data["clips"]
@@ -484,7 +484,8 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
     log(f"re-rendering {entry['file']}: {start:.1f}s - {end:.1f}s, {opts.layout} layout")
     try:
         r = _render_one(info, words, start, end, out_dir, base, opts, suffix=".tmp", log=log,
-                        hook=entry.get("hook") if opts.hook else None, cuts=_saved_cuts(source))
+                        hook=entry.get("hook") if opts.hook else None, cuts=_saved_cuts(source),
+                        on_progress=lambda f: progress("render", f))
     except BaseException:
         for leftover in (f"{base}.tmp.mp4", f"{base}.tmp.ass", f"{base}.tmp.srt", f"{base}.tmp.jpg"):
             (out_dir / leftover).unlink(missing_ok=True)

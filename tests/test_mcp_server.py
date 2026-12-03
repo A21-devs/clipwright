@@ -354,7 +354,7 @@ def test_rerender_clip_fills_in_the_current_range(tmp_path: Path, monkeypatch: p
     m = _manifest(tmp_path / "run")
     calls: list[tuple] = []
 
-    def fake(manifest: Path, n: int, start: float, end: float, log=print, layout=None) -> dict:
+    def fake(manifest: Path, n: int, start: float, end: float, log=print, layout=None, progress=None) -> dict:
         calls.append((manifest, n, start, end, layout))
         log("re-rendering")
         data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -405,7 +405,8 @@ def test_rerender_reads_the_range_after_waiting(tmp_path: Path, monkeypatch: pyt
     m = _manifest(tmp_path / "run")
     calls: list[tuple[float, float]] = []
     monkeypatch.setattr(pipeline, "rerender_clip",
-                        lambda manifest, n, start, end, log=print, layout=None: calls.append((start, end)))
+                        lambda manifest, n, start, end, log=print, layout=None, progress=None:
+                        calls.append((start, end)))
     notes: list[str] = []
     mcp_server._RUN_LOCK.acquire()
     try:
@@ -420,7 +421,7 @@ def test_rerender_reads_the_range_after_waiting(tmp_path: Path, monkeypatch: pyt
     finally:
         mcp_server._RUN_LOCK.release()
     t.join()
-    assert notes == ["waiting for another clipwright call to finish"]
+    assert notes == ["waiting for another clipwright call to finish", "done"]
     assert calls == [(30.0, 50.0)]
 
 
@@ -458,3 +459,96 @@ def test_make_clips_passes_keywords(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         make_clips(str(video), keywords="clutch", captions=False)
     tools = {t.name: t for t in asyncio.run(build_server().list_tools())}
     assert "keywords" in tools["make_clips"].input_schema["properties"]
+
+
+def test_cancelled_call_stops_the_run_and_frees_the_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("mcp")
+    import time
+
+    from mcp import Client
+    from mcp.client._memory import InMemoryTransport
+
+    from clipwright import mcp_server
+    from clipwright.mcp_server import build_server
+
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    steps: list[int] = []  # render steps of the first (slow) run that got through
+    finished = _fake_run(tmp_path)
+
+    def slow_then_fast(job: pipeline.Job, log: pipeline.Log = print,
+                       progress: pipeline.Progress = lambda s, f: None) -> Path:
+        if steps:  # the second call: a quick run
+            return finished(job, log, progress)
+        for i in range(300):  # 3 s, checking progress the way the real stages do
+            progress("render", i / 300)
+            steps.append(i)
+            time.sleep(0.01)
+        return finished(job, log, progress)
+
+    monkeypatch.setattr(pipeline, "run", slow_then_fast)
+    timings: dict[str, float] = {}
+
+    async def scenario() -> None:
+        # JSON-RPC over memory streams, like stdio: a cancelled call sends notifications/cancelled
+        # and the server cancels the handler. (Client(server) on its own calls the handler
+        # directly, where the caller's asyncio cancel never reaches the tool's worker thread.)
+        async with Client(InMemoryTransport(build_server())) as client:
+            t0 = time.perf_counter()
+            first = asyncio.create_task(client.call_tool("make_clips", {"video": str(video), "captions": False}))
+            await asyncio.sleep(0.5)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            result = await client.call_tool("make_clips", {"video": str(video), "captions": False})
+            assert not result.is_error
+            timings["second done"] = time.perf_counter() - t0
+
+    asyncio.run(scenario())
+    assert len(steps) < 100, f"the cancelled run kept going for {len(steps)} of 300 steps"
+    assert timings["second done"] < 2.0
+    assert not mcp_server._RUN_LOCK.locked()
+
+
+def test_a_call_waiting_for_the_lock_can_be_cancelled():
+    from clipwright import mcp_server
+
+    class Cancelled(Exception):
+        pass
+
+    checks: list[int] = []
+
+    def check() -> None:
+        checks.append(1)
+        if len(checks) >= 2:
+            raise Cancelled
+
+    lock = mcp_server.threading.Lock()
+    lock.acquire()
+    with pytest.raises(Cancelled):
+        mcp_server._wait_for(lock, check)  # would block forever without the checks
+    assert len(checks) == 2 and lock.locked()
+    lock.release()
+    mcp_server._wait_for(lock, check=None)
+    assert lock.locked()
+
+
+def test_progress_checks_for_cancellation_before_reporting():
+    class Cancelled(Exception):
+        pass
+
+    sent: list[float] = []
+    cancelled = False
+
+    def check() -> None:
+        if cancelled:
+            raise Cancelled
+
+    progress = RunProgress(lambda f, _m: sent.append(f), check=check)
+    progress("audio", 0.5)
+    cancelled = True
+    with pytest.raises(Cancelled):
+        progress("scenes", 0.5)
+    with pytest.raises(Cancelled):
+        progress("unknown stage", 0.5)  # checked even when nothing would be sent
+    assert len(sent) == 1

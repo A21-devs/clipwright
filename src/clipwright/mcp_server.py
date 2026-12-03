@@ -15,6 +15,10 @@ It also takes links (needs `clipwright[link]`), downloaded like `serve` does.
 
 `rerender_clip` redoes one clip of a finished run with a new range and/or layout. It shares the
 run lock with `make_clips`, so it waits for a run in progress instead of encoding beside it.
+
+When the client cancels a call (or gives up on it after a timeout), the run stops at the next
+progress update instead of going on to the end: ffmpeg is killed, the lock is released, and the
+next queued call starts.
 """
 
 from __future__ import annotations
@@ -56,10 +60,15 @@ DOWNLOAD_SHARE = 0.3
 LINK_SPAN = {"download": (0.0, DOWNLOAD_SHARE),
              **{k: (DOWNLOAD_SHARE + (1 - DOWNLOAD_SHARE) * lo, DOWNLOAD_SHARE + (1 - DOWNLOAD_SHARE) * hi)
                 for k, (lo, hi) in STAGE_SPAN.items()}}
+# rerender_clip is one encode
+RERENDER_SPAN = {"render": (0.0, 0.99), "done": (1.0, 1.0)}
 PROGRESS_STEP = 0.01  # whisper reports every segment; don't send a notification for each one
 
 # progress(fraction of the whole run, message)
 Report = Callable[[float, str], None]
+# raises when the call was cancelled (anyio.from_thread.check_cancelled in a client request)
+Check = Callable[[], None]
+LOCK_POLL = 0.25  # seconds between cancellation checks while waiting for a lock
 
 
 class ToolError(ValueError):
@@ -79,10 +88,16 @@ class RunProgress:
     for the whole call. Only sends a step of at least PROGRESS_STEP (and always the end), never a
     step back: MCP wants every notification's progress above the one before."""
 
-    def __init__(self, report: Report, spans: dict[str, tuple[float, float]] = STAGE_SPAN) -> None:
+    def __init__(self, report: Report, spans: dict[str, tuple[float, float]] = STAGE_SPAN,
+                 check: Check | None = None) -> None:
         self.report, self.spans, self.last = report, spans, -1.0
+        self.check = check
 
     def __call__(self, stage: str, fraction: float) -> None:
+        # every stage of the pipeline reports progress while it runs, so this is where a cancelled
+        # call stops: the exception goes up through ffmpeg/whisper's progress callbacks
+        if self.check is not None:
+            self.check()
         span = self.spans.get(stage)
         if span is None:
             return
@@ -103,7 +118,8 @@ def make_clips(video: str, count: int = 6, platform: str | None = None, layout: 
                captions: bool = True, jumpcut: bool = False, model: str = "small", aspect: str | None = None,
                pick: str | None = None, caption_style: str = "bold", hook: bool = False,
                keywords: str | None = None, cache: bool = True, out: str | None = None,
-               downloads: str | None = None, report: Report | None = None) -> dict[str, Any]:
+               downloads: str | None = None, report: Report | None = None,
+               check: Check | None = None) -> dict[str, Any]:
     """Cuts a video into vertical shorts and returns where they are plus each clip's range,
     score and files. `video` is a local file or a link (YouTube, Twitch, ...), which is downloaded
     into `downloads` (default: Videos/clipwright) with its subtitles first. Blocks until the run is
@@ -128,13 +144,13 @@ def make_clips(video: str, count: int = 6, platform: str | None = None, layout: 
     lines: list[str] = []
     log = _stderr_log(lines)
     progress = RunProgress(report if report is not None else lambda _f, _m: None,
-                           LINK_SPAN if job.url is not None else STAGE_SPAN)
+                           LINK_SPAN if job.url is not None else STAGE_SPAN, check)
     if job.url is not None:
         # outside the lock: a download doesn't fight over the GPU, a queued call can fetch meanwhile
         job = _fetch(job, Path(downloads).expanduser() if downloads else DEFAULT_DOWNLOADS, log, progress)
     if not _RUN_LOCK.acquire(blocking=False):
         progress.note("waiting for another make_clips call to finish")
-        _RUN_LOCK.acquire()
+        _wait_for(_RUN_LOCK, check)
     try:
         manifest = pipeline.run(job, log=log, progress=progress)
     finally:
@@ -153,7 +169,7 @@ def _fetch(job: pipeline.Job, folder: Path, log: pipeline.Log, progress: RunProg
         lock = _DOWNLOAD_LOCKS.setdefault(folder.resolve(), threading.Lock())
     if not lock.acquire(blocking=False):
         progress.note(f"waiting for another download into {folder}")
-        lock.acquire()
+        _wait_for(lock, progress.check)
     try:
         path = download.download(job.url, folder, log=log, on_progress=lambda f: progress("download", f),
                                  subtitles=lang)
@@ -162,6 +178,15 @@ def _fetch(job: pipeline.Job, folder: Path, log: pipeline.Log, progress: RunProg
     progress("download", 1.0)
     return replace(job, source=path, out_dir=job.out_dir or path.with_name(f"{path.stem}_shorts"),
                    srt=sidecar(path) if job.captions else None)
+
+
+def _wait_for(lock: threading.Lock, check: Check | None) -> None:
+    """lock.acquire(), checking now and then whether the call was cancelled while it waits."""
+    if check is None:
+        lock.acquire()
+        return
+    while not lock.acquire(timeout=LOCK_POLL):
+        check()
 
 
 def _manifest_path(manifest: str) -> Path:
@@ -209,7 +234,8 @@ def _clip(path: Path, n: int) -> dict[str, Any]:
 
 
 def rerender_clip(manifest: str, n: int, start: float | None = None, end: float | None = None,
-                  layout: str | None = None, report: Report | None = None) -> dict[str, Any]:
+                  layout: str | None = None, report: Report | None = None,
+                  check: Check | None = None) -> dict[str, Any]:
     """Re-renders clip n (1-based, as in list_clips) of a finished run and returns it updated.
     start/end are seconds in the source video and default to the clip's current range. layout
     (blur, crop, follow, speaker, fit) changes this clip only and is kept for later re-renders."""
@@ -218,16 +244,18 @@ def rerender_clip(manifest: str, n: int, start: float | None = None, end: float 
         raise ToolError("nothing to change: give start/end, layout, or both")
     _clip(path, n)  # fail fast on a bad manifest or n, before waiting for the lock
     lines: list[str] = []
-    progress = RunProgress(report if report is not None else lambda _f, _m: None)
+    progress = RunProgress(report if report is not None else lambda _f, _m: None, RERENDER_SPAN, check)
     if not _RUN_LOCK.acquire(blocking=False):
         progress.note("waiting for another clipwright call to finish")
-        _RUN_LOCK.acquire()
+        _wait_for(_RUN_LOCK, check)
     try:
         # read again under the lock: the run we waited for may have replaced this folder's clips
         clip = _clip(path, n)
         pipeline.rerender_clip(path, n, clip["start"] if start is None else start,
-                               clip["end"] if end is None else end, log=_stderr_log(lines), layout=layout)
+                               clip["end"] if end is None else end, log=_stderr_log(lines), layout=layout,
+                               progress=progress)
         result = _clip(path, n)
+        progress("done", 1.0)
     except ValueError as e:  # bad range or layout: the agent's to fix, the old clip is untouched
         raise ToolError(str(e)) from None
     finally:
@@ -285,7 +313,7 @@ def _make_clips_tool() -> Callable[..., dict[str, Any]]:
         return make_clips(video, count=count, platform=platform, layout=layout, captions=captions,
                           jumpcut=jumpcut, model=model, out=out, downloads=downloads, aspect=aspect, pick=pick,
                           caption_style=caption_style, hook=hook, keywords=keywords, cache=cache,
-                          report=_reporter(ctx))
+                          report=_reporter(ctx), check=_canceller(ctx))
 
     tool.__annotations__["ctx"] = Context | None
     return tool
@@ -297,7 +325,8 @@ def _rerender_clip_tool() -> Callable[..., dict[str, Any]]:
 
     def tool(manifest: str, n: int, start: float | None = None, end: float | None = None,
              layout: str | None = None, ctx: Context | None = None) -> dict[str, Any]:
-        return rerender_clip(manifest, n, start=start, end=end, layout=layout, report=_reporter(ctx))
+        return rerender_clip(manifest, n, start=start, end=end, layout=layout, report=_reporter(ctx),
+                             check=_canceller(ctx))
 
     tool.__annotations__["ctx"] = Context | None
     return tool
@@ -313,6 +342,17 @@ def _reporter(ctx: Any) -> Report | None:
         anyio.from_thread.run(ctx.report_progress, fraction, 1.0, message)
 
     return report
+
+
+def _canceller(ctx: Any) -> Check | None:
+    """Raises the event loop's cancellation exception in the tool's worker thread once the client
+    has cancelled the request (the SDK cancels the handler's scope on notifications/cancelled).
+    None outside a client request, where the tool isn't running in an anyio worker thread."""
+    if ctx is None or not _in_request(ctx):
+        return None
+    import anyio.from_thread
+
+    return anyio.from_thread.check_cancelled
 
 
 def _in_request(ctx: Any) -> bool:
