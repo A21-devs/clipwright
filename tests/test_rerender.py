@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -309,3 +310,13 @@ def test_leftover_temp_clips_are_removed_by_the_next_run(tmp_path: Path):
         (tmp_path / name).write_text("x")
     pipeline._remove_temp_clips(tmp_path, "v")
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(names[2:])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to delete an open file")
+def test_temp_clips_still_open_elsewhere_are_skipped(tmp_path: Path):
+    names = ["v_clip01.tmp.mp4", "v_clip02.tmp.mp4", "v_clip03.tmp.ass"]
+    for name in names:
+        (tmp_path / name).write_bytes(b"x")
+    with open(tmp_path / "v_clip02.tmp.mp4", "rb"):  # like ffmpeg still writing a re-render
+        pipeline._remove_temp_clips(tmp_path, "v")
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["v_clip02.tmp.mp4"]

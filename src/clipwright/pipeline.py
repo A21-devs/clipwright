@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -389,11 +390,14 @@ def _render_clips(job: Job, info: MediaInfo, sig: segment.Signals, words: list[t
 
 
 def _remove_temp_clips(out_dir: Path, stem: str) -> None:
-    """Deletes this video's <stem>_clipNN.tmp.* files."""
+    """Deletes this video's <stem>_clipNN.tmp.* files. One that can't be deleted is left: on
+    Windows that's a file still open elsewhere (a re-render of the same clip writes the same
+    names), and failing here would stop a new run, or hide the error a stopped one is raising."""
     pattern = re.compile(re.escape(stem) + r"_clip\d{2,}\.tmp(" + "|".join(map(re.escape, CLIP_EXTS)) + ")")
     for f in out_dir.iterdir():
         if pattern.fullmatch(f.name):
-            f.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                f.unlink(missing_ok=True)
 
 
 def _swap_in(out_dir: Path, bases: list[str]) -> None:
