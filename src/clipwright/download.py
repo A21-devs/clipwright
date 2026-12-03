@@ -4,6 +4,10 @@ Anything yt-dlp supports works: YouTube, Twitch VODs, Kick, X, and so on. The fi
 `<title> [<id>].mp4`, so pasting the same link again finds the file that's already there and
 skips the download. The modification time is left as the download time (not the upload date),
 so the analysis cache still matches on the second run.
+
+Only one download runs per folder at a time, across processes (`serve` and `clipwright mcp` both
+use Videos/clipwright): two of the same video would write the same `.part` file. The second one
+waits, and yt-dlp then finds the finished file.
 """
 
 from __future__ import annotations
@@ -12,6 +16,8 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from . import folderlock
 
 Log = Callable[[str], None]
 Fraction = Callable[[float], None]
@@ -101,15 +107,27 @@ def options(folder: Path, log: Log, on_progress: Fraction | None, subtitles: str
     return opts
 
 
+LOCK_NAME = ".clipwright-download.lock"
+
+
 def download(url: str, folder: Path, log: Log = print, on_progress: Fraction | None = None,
-             subtitles: str | None = None) -> Path:
+             subtitles: str | None = None, on_wait: Callable[[], None] | None = None,
+             check: Callable[[], None] | None = None) -> Path:
     """Downloads url into folder and returns the video file. subtitles: a language code like
-    "en" to also fetch subtitles as <video>.srt, or None to skip them."""
+    "en" to also fetch subtitles as <video>.srt, or None to skip them.
+
+    Waits while another download (in any process) is writing into the same folder: on_wait is
+    called once if it does, and check between tries (it may raise to stop waiting)."""
     if not available():
         raise DownloadError('links need yt-dlp: pip install "clipwright[link]"')
+    folder.mkdir(parents=True, exist_ok=True)
+    with folderlock.hold(folder / LOCK_NAME, on_wait=on_wait, check=check):
+        return _download(url, folder, log, on_progress, subtitles)
+
+
+def _download(url: str, folder: Path, log: Log, on_progress: Fraction | None, subtitles: str | None) -> Path:
     import yt_dlp
 
-    folder.mkdir(parents=True, exist_ok=True)
     log(f"downloading {url}")
     with yt_dlp.YoutubeDL(options(folder, log, on_progress, subtitles)) as ydl:
         try:
