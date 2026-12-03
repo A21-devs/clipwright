@@ -7,6 +7,9 @@ into a loudness curve: one value per `hop` seconds, in dBFS.
 from __future__ import annotations
 
 import subprocess
+import threading
+from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -20,22 +23,141 @@ SILENCE_DB = -50.0
 FloatArray = npt.NDArray[np.float64]
 
 
-def decode_pcm(path: Path, sample_rate: int = SAMPLE_RATE, start: float | None = None,
-               duration: float | None = None) -> npt.NDArray[np.float32]:
-    """Returns the first audio track (or [start, start + duration) of it) as float32 mono in [-1, 1]."""
+# how much audio is read from ffmpeg at a time: 30 s is ~1 MB of int16 at 16 kHz
+CHUNK_SECONDS = 30.0
+
+Int16Array = npt.NDArray[np.int16]
+Float32Array = npt.NDArray[np.float32]
+
+
+def _pcm_chunks(path: Path, sample_rate: int, start: float | None, duration: float | None) -> Iterator[Int16Array]:
+    """The first audio track as 16-bit mono at `sample_rate`, CHUNK_SECONDS at a time, straight from
+    ffmpeg's stdout so the whole track is never in memory at once."""
     seek = ["-ss", f"{start:.3f}"] if start is not None else []
     if duration is not None:
         seek += ["-t", f"{duration:.3f}"]
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         [require("ffmpeg"), "-v", "error", *seek, "-i", str(path), "-map", "0:a:0", "-vn",
          "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", "-"],
-        capture_output=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
-    if proc.returncode != 0:
-        tail = "\n".join(proc.stderr.decode(errors="replace").strip().splitlines()[-5:])
-        raise RuntimeError(f"ffmpeg could not read the audio of {path.name}:\n{tail}")
-    pcm = np.frombuffer(proc.stdout, dtype=np.int16)
-    return (pcm.astype(np.float32) / 32768.0)
+    assert proc.stdout is not None and proc.stderr is not None
+    # drained on a thread: a damaged file can print an error per packet and fill the pipe
+    tail: deque[bytes] = deque(maxlen=5)
+    err_pipe = proc.stderr
+    drain = threading.Thread(target=lambda: tail.extend(err_pipe), daemon=True)
+    drain.start()
+    size = max(2, int(sample_rate * CHUNK_SECONDS) * 2)
+    odd = b""
+    try:
+        while data := proc.stdout.read(size):
+            data = odd + data
+            cut = len(data) - len(data) % 2
+            odd = data[cut:]
+            if cut:
+                yield np.frombuffer(data[:cut], dtype=np.int16)
+    finally:
+        if proc.poll() is None:
+            proc.kill()  # the caller stopped reading early
+        proc.stdout.close()
+        returncode = proc.wait()
+        drain.join()
+    if returncode != 0:
+        msg = "\n".join(b.decode(errors="replace").rstrip() for b in tail)
+        raise RuntimeError(f"ffmpeg could not read the audio of {path.name}:\n{msg}")
+
+
+class _Samples:
+    """float32 samples in [-1, 1], appended a chunk at a time into one buffer sized from the
+    expected length (and grown if that was short), so there's no list of chunks to join at the end."""
+
+    def __init__(self, expected: int) -> None:
+        self.buf: Float32Array = np.empty(max(expected, 0), dtype=np.float32)
+        self.n = 0
+
+    def add(self, chunk: Int16Array) -> None:
+        end = self.n + len(chunk)
+        if end > len(self.buf):
+            grown = np.empty(max(end, int(len(self.buf) * 1.25)), dtype=np.float32)
+            grown[: self.n] = self.buf[: self.n]
+            self.buf = grown
+        np.multiply(chunk, np.float32(1 / 32768), out=self.buf[self.n:end], casting="unsafe")
+        self.n = end
+
+    def result(self) -> Float32Array:
+        if self.n < len(self.buf) * 0.9:
+            return self.buf[: self.n].copy()  # the estimate was far off, don't keep the slack
+        return self.buf[: self.n]
+
+
+class _Meter:
+    """loudness_curve() over samples that arrive in pieces. Each window is the same `win` samples
+    reduced the same way, so the curve matches loudness_curve() on the whole track exactly."""
+
+    def __init__(self, sample_rate: int, hop: float) -> None:
+        self.win = max(1, int(sample_rate * hop))
+        self.left: Int16Array = np.zeros(0, dtype=np.int16)
+        self.rms: list[FloatArray] = []
+
+    def add(self, chunk: Int16Array) -> None:
+        data = np.concatenate([self.left, chunk]) if len(self.left) else chunk
+        n = len(data) // self.win
+        if n:
+            frames = data[: n * self.win].reshape(n, self.win).astype(np.float32) / np.float32(32768)
+            self.rms.append(np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1)))
+        self.left = data[n * self.win:].copy()
+
+    def result(self) -> FloatArray:
+        if not self.rms:
+            return np.zeros(0)
+        with np.errstate(divide="ignore"):
+            db = 20.0 * np.log10(np.concatenate(self.rms))
+        return np.maximum(db, SILENCE_DB)
+
+
+def _seconds(path: Path) -> float:
+    """The container's duration from ffprobe, 0 if it can't tell. Only used to size the sample
+    buffer when the caller didn't say how long the audio is."""
+    proc = subprocess.run(
+        [require("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True,
+    )
+    try:
+        return max(0.0, float(proc.stdout.strip()))
+    except ValueError:
+        return 0.0
+
+
+def decode_pcm(path: Path, sample_rate: int = SAMPLE_RATE, start: float | None = None,
+               duration: float | None = None, expected: float | None = None) -> Float32Array:
+    """Returns the first audio track (or [start, start + duration) of it) as float32 mono in [-1, 1].
+
+    expected: about how many seconds there are (the probed duration), to size the buffer once.
+    Without it or `duration`, ffprobe is asked."""
+    if expected is None:
+        expected = duration if duration is not None else max(0.0, _seconds(path) - (start or 0.0))
+    samples = _Samples(int(expected * sample_rate))
+    for chunk in _pcm_chunks(path, sample_rate, start, duration):
+        samples.add(chunk)
+    return samples.result()
+
+
+def read_loudness(path: Path, hop: float = 0.5, keep_samples: bool = False, expected: float | None = None,
+                  sample_rate: int = SAMPLE_RATE) -> tuple[FloatArray, Float32Array | None]:
+    """loudness_curve(decode_pcm(path)) in one streaming pass, plus the samples when keep_samples
+    (for whisper). Without them only a chunk of audio is in memory at a time.
+
+    expected: the probed duration in seconds, to size the sample buffer (ffprobe is asked when
+    samples are kept and it isn't given)."""
+    meter = _Meter(sample_rate, hop)
+    samples = None
+    if keep_samples:
+        samples = _Samples(int((expected if expected is not None else _seconds(path)) * sample_rate))
+    for chunk in _pcm_chunks(path, sample_rate, None, None):
+        meter.add(chunk)
+        if samples is not None:
+            samples.add(chunk)
+    return meter.result(), samples.result() if samples is not None else None
 
 
 def loudness_curve(samples: npt.NDArray[np.float32], sample_rate: int = SAMPLE_RATE, hop: float = 0.5) -> FloatArray:

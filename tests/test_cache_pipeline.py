@@ -19,6 +19,19 @@ def info_for(path: Path, has_audio: bool = True) -> MediaInfo:
                      video_stream=0)
 
 
+def as_chunks(make: Any) -> Any:
+    """A fake audio._pcm_chunks that yields what `make` returns (float samples) as 16-bit chunks,
+    so decode_pcm and read_loudness both run their real code on it."""
+
+    def chunks(*a: object, **k: object) -> Any:
+        x = np.round(np.asarray(make(*a, **k)) * 32767).astype(np.int16)
+        step = int(audio.SAMPLE_RATE * audio.CHUNK_SECONDS)
+        for i in range(0, len(x), step):
+            yield x[i:i + step]
+
+    return chunks
+
+
 class Counts:
     def __init__(self) -> None:
         self.decodes = 0
@@ -41,7 +54,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Counts:
         cols = np.where(np.arange(300)[:, None] >= 200, 8.0, 0.5).repeat(4, axis=1).astype(np.float32)
         return [12.0, 31.5], Motion(5.0, cols)
 
-    monkeypatch.setattr(audio, "decode_pcm", decode)
+    monkeypatch.setattr(audio, "_pcm_chunks", as_chunks(decode))
     monkeypatch.setattr(scenes, "scan", scan)
     return counts
 
@@ -116,7 +129,7 @@ def test_silent_track_is_remembered(video: Path, monkeypatch: pytest.MonkeyPatch
         decodes.append(1)
         return np.zeros(60 * audio.SAMPLE_RATE, dtype=np.float32)
 
-    monkeypatch.setattr(audio, "decode_pcm", silence)
+    monkeypatch.setattr(audio, "_pcm_chunks", as_chunks(silence))
     logs: list[str] = []
     for _ in range(2):
         sig, _ = pipeline.analyze(info_for(video), pipeline.Job(source=video, captions=False), log=logs.append)
@@ -264,3 +277,20 @@ def test_keywords_without_a_transcript_warn(video: Path, fakes: Counts, whisper:
     sig, _ = pipeline.analyze(info_for(video), pipeline.Job(source=video, keywords=["clutch"]), log=logs.append)
     assert sig.keywords == ()
     assert any("--keywords can't find anything" in m for m in logs)
+
+
+def test_samples_are_only_kept_when_whisper_will_run(video: Path, fakes: Counts, whisper: Whisper,
+                                                      monkeypatch: pytest.MonkeyPatch):
+    kept: list[bool] = []
+    real = audio.read_loudness
+
+    def spy(*a: Any, **k: Any) -> Any:
+        kept.append(k["keep_samples"])
+        return real(*a, **k)
+
+    monkeypatch.setattr(audio, "read_loudness", spy)
+    analyze(video, cache=False)  # captions off
+    captioned(video, cache=False)
+    captioned(video)  # fills the cache with the transcript
+    captioned(video, hop=0.25)  # loudness has to be read again, the transcript is cached
+    assert kept == [False, True, True, False]

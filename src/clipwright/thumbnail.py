@@ -71,7 +71,7 @@ def clip_time(clip: Path) -> float:
     info = probe(clip)
     loudness = None
     if info.has_audio:
-        loudness = audio.loudness_curve(audio.decode_pcm(clip), hop=HOP)
+        loudness = audio.read_loudness(clip, HOP)[0]
     motion = read_motion(clip, info.video_stream, info.width, info.height, fps=FPS)
     return pick_time(loudness, motion.energy, info.duration)
 

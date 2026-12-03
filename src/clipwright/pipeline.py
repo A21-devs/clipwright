@@ -94,8 +94,9 @@ def analyze(info: MediaInfo, job: Job, log: Log,
             db, silent = np.asarray(saved[0], dtype=np.float64), saved[1]
         else:
             log("reading audio")
-            pcm = audio.decode_pcm(info.path)
-            db = audio.loudness_curve(pcm, hop=job.hop)
+            # whisper needs the samples; otherwise only the loudness is kept, a chunk at a time
+            db, pcm = audio.read_loudness(info.path, job.hop, keep_samples=_will_transcribe(job, store),
+                                          expected=info.duration)
             silent = bool(len(db)) and float(np.max(db)) <= audio.SILENCE_DB + 1.0
             if store:
                 store.put_audio(job.hop, db.tolist(), silent)
@@ -152,7 +153,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         elif transcribe.available():
             if pcm is None:  # the loudness came from the cache, whisper still needs the samples
                 log("reading audio for whisper")
-                pcm = audio.decode_pcm(info.path)
+                pcm = audio.decode_pcm(info.path, expected=info.duration)
             log(f"transcribing (whisper {job.whisper_model})")
             progress("transcribe", 0.0)
             words = transcribe.transcribe(pcm, job.whisper_model, language=job.language, log=log,
@@ -184,6 +185,13 @@ def analyze(info: MediaInfo, job: Job, log: Log,
     )
     log(f"analysis done in {time.perf_counter() - t:.1f}s ({len(cuts)} cuts, {len(words)} words)")
     return sig, words
+
+
+def _will_transcribe(job: Job, store: cache.AnalysisCache | None) -> bool:
+    """Whether analyze() will run whisper (if the track turns out not to be silent)."""
+    if not job.captions or job.srt is not None or not transcribe.available():
+        return False
+    return store is None or store.get_words(job.whisper_model, job.language) is None
 
 
 def _save_cache(store: cache.AnalysisCache | None, log: Log) -> None:
