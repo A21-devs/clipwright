@@ -38,7 +38,7 @@ from urllib.parse import unquote
 
 from . import copywriting, download, keywords
 from .captions import STYLES
-from .pipeline import Job, check_layout, mark_clip, rerender_clip, run, write_clip_copy
+from .pipeline import Job, check_layout, editing, mark_clip, rerender_clip, run, write_clip_copy
 from .platforms import aspect_for, lengths
 from .render import ASPECTS, RenderOptions
 from .segment import Options
@@ -364,6 +364,11 @@ class App:
             self._fail(st, e)
 
 
+def _give_up_at(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise FolderBusy("another clipwright process (the MCP server?) is editing this run, try again in a moment")
+
+
 def _relayout(manifest: Path, n: int, layout: str, log: Callable[[str], None]) -> dict[str, Any]:
     """Re-renders clip n over its current range with a different layout. Nothing to do (and the
     entry as it is) when the clip already has that layout."""
@@ -557,13 +562,19 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise _HttpError(HTTPStatus.BAD_REQUEST,
                              'send {"keep": ...}, {"start": ..., "end": ...}, {"layout": ...} or {"copy": ...}')
+        # one budget for both locks: what begin_edit spends waiting for another page edit is gone
+        deadline = time.monotonic() + wait
         try:
             self.app.begin_edit(st, wait)
         except FolderBusy as e:
             raise _HttpError(HTTPStatus.CONFLICT, str(e)) from None
         try:
-            action()
+            # the page's own edits are already one at a time; this waits for the MCP server's
+            with editing(manifest, check=partial(_give_up_at, deadline)):
+                action()
             st.manifest = json.loads(manifest.read_text(encoding="utf-8"))
+        except FolderBusy as e:
+            raise _HttpError(HTTPStatus.CONFLICT, str(e)) from None
         except ValueError as e:
             raise _HttpError(HTTPStatus.BAD_REQUEST, str(e)) from None
         except copywriting.CopyError as e:  # the AI backend failed or isn't there, not our fault or the page's
