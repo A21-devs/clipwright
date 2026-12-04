@@ -19,9 +19,10 @@ import numpy as np
 import numpy.typing as npt
 
 from . import audio, jumpcut
+from .captions import STYLES, build_title_ass
 from .motion import read_motion
 from .probe import MediaInfo, probe, require
-from .render import RenderOptions, render_cover
+from .render import RenderOptions, frame_size, render_cover
 
 HOP = 0.1          # loudness resolution in seconds
 FPS = 10.0         # motion samples per second
@@ -85,12 +86,18 @@ def make_thumbnail(clip: Path, out: Path) -> float:
 
 
 def make_cover(clip: Path, source: MediaInfo, start: float, out: Path, opts: RenderOptions,
-               keep: jumpcut.Ranges | None = None, crop_x: str | None = None) -> float:
+               keep: jumpcut.Ranges | None = None, crop_x: str | None = None, title: str | None = None) -> float:
     """Picks the cover time on the rendered clip and renders that frame from the source without
     captions. `start` is where the clip starts in the source, `keep` the jump-cut ranges it was
-    rendered with and `crop_x` the follow/speaker window (render() returns it). Returns the
-    clip time used."""
+    rendered with and `crop_x` the follow/speaker window (render() returns it). `title` is the
+    clip's hook title, drawn where the clip shows it (the only text that belongs on a cover).
+    Returns the clip time used."""
     t = clip_time(clip)
     at = start + (jumpcut.source_time(t, keep) if keep else t)
-    render_cover(source, at, out, opts, crop_x, clip_time=t)
+    title_ass = None
+    if title:
+        w, h = frame_size(opts.aspect)
+        style = STYLES.get(opts.caption_style, STYLES["bold"]).for_frame(w, h)
+        title_ass = build_title_ass(title, style, w, h)
+    render_cover(source, at, out, opts, crop_x, clip_time=t, title_ass=title_ass)
     return t

@@ -287,7 +287,7 @@ def _render_one(info: MediaInfo, words: list[transcribe.Word], start: float, end
     cover = f"{base}{suffix}.jpg"
     thumb: str | None = cover
     try:
-        thumbnail.make_cover(out_dir / name, info, start, out_dir / cover, opts, keep, crop_x)
+        thumbnail.make_cover(out_dir / name, info, start, out_dir / cover, opts, keep, crop_x, title=hook)
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as e:
         # a missing cover is no reason to throw away a finished clip. CalledProcessError's text is
         # the whole ffprobe command line, which says nothing a person can use

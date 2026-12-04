@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -262,9 +262,10 @@ def speaker_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Rang
 
 
 def cover_command(info: MediaInfo, at: float, out: Path, opts: RenderOptions, crop_x: str | None = None,
-                  clip_time: float = 0.0, width: int = 720) -> list[str]:
+                  clip_time: float = 0.0, width: int = 720, title_file: str | None = None) -> list[str]:
     """ffmpeg command that writes one frame of the source at `at` seconds as a JPEG, laid out like
-    the clip (same layout, aspect and crop) but without the captions.
+    the clip (same layout, aspect and crop) but without the captions. `title_file` is an ASS file
+    name (in ffmpeg's working folder) burned in at full frame size before the scale: the hook title.
 
     `crop_x` is the follow/speaker expression the clip was rendered with. It's a function of the
     clip's own timeline, so the frame is stamped with `clip_time` (where this frame sits in the
@@ -273,16 +274,33 @@ def cover_command(info: MediaInfo, at: float, out: Path, opts: RenderOptions, cr
     graph = video_filter(opts.layout, None, info.fps, max(1, math.ceil(info.fps)), crop_x,
                          frame_size(opts.aspect))
     graph = graph.replace("[0:v]", f"[0:{info.video_stream}]setpts=PTS-STARTPTS+{clip_time:.3f}/TB,", 1)
-    graph += f";[vout]scale={width}:-2[cover]"
+    if title_file:
+        graph += f";[vout]ass={title_file}[titled];[titled]scale={width}:-2[cover]"
+    else:
+        graph += f";[vout]scale={width}:-2[cover]"
     return [require("ffmpeg"), "-v", "error", "-y", "-ss", f"{max(0.0, at):.3f}", "-i", str(info.path),
             "-filter_complex", graph, "-map", "[cover]", "-frames:v", "1", "-q:v", "3", str(out)]
 
 
 def render_cover(info: MediaInfo, at: float, out: Path, opts: RenderOptions, crop_x: str | None = None,
-                 clip_time: float = 0.0, width: int = 720) -> None:
-    """Writes the caption-free cover frame (see cover_command). RuntimeError if ffmpeg fails."""
-    proc = subprocess.run(cover_command(info, at, out, opts, crop_x, clip_time, width),
-                          capture_output=True, text=True, errors="replace")
+                 clip_time: float = 0.0, width: int = 720, title_ass: str | None = None) -> None:
+    """Writes the caption-free cover frame (see cover_command), with the ASS document `title_ass`
+    burned in when given. RuntimeError if ffmpeg fails."""
+    if title_ass is None:
+        proc = subprocess.run(cover_command(info, at, out, opts, crop_x, clip_time, width),
+                              capture_output=True, text=True, errors="replace")
+    else:
+        # same trick as render(): a safe bare name in ffmpeg's working folder, so the filter graph
+        # needs no path escaping. Next to the cover, which is a folder we can write to.
+        folder = out.resolve().parent
+        title = folder / f"_clipwright_cover_{out.stem.encode().hex()[:16]}.ass"
+        title.write_text(title_ass, encoding="utf-8")
+        try:
+            cmd = cover_command(replace(info, path=info.path.resolve()), at, out.resolve(), opts, crop_x,
+                                clip_time, width, title_file=title.name)
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", cwd=folder)
+        finally:
+            title.unlink(missing_ok=True)
     if proc.returncode != 0 or not out.is_file():
         tail = "\n".join(proc.stderr.strip().splitlines()[-5:])
         raise RuntimeError(f"couldn't render a cover frame from {info.path.name}:\n{tail}")

@@ -72,3 +72,22 @@ def test_srt_breaks_long_lines():
     words = [Word(i * 0.3, i * 0.3 + 0.25, "word") for i in range(20)]
     lines = [ln for ln in build_srt(words, 0.0, 10.0).splitlines() if ln.startswith("word")]
     assert len(lines) > 1 and all(len(ln) <= 42 for ln in lines)
+
+
+def test_title_ass_is_the_hook_without_fade_or_end():
+    from clipwright.captions import build_title_ass
+
+    hook = "Nobody expected the last round to go like this, least of all the people playing it"
+    clip = build_ass([], 0.0, 30.0, hook=hook)
+    title = build_title_ass(hook)
+    assert title is not None
+    header, events = title.split("[Events]")
+    # same styles and frame as the clip's captions, so it lands exactly where the hook does
+    assert clip.startswith(header)
+    hook_line = next(line for line in clip.splitlines() if ",Hook," in line)
+    title_lines = [line for line in title.splitlines() if line.startswith("Dialogue:")]
+    assert len(title_lines) == 1
+    assert title_lines[0].startswith("Dialogue: 1,0:00:00.00,9:59:59.00,Hook,")
+    assert "\fad" not in title_lines[0]
+    assert title_lines[0].split("Hook,,0,0,0,,", 1)[1] == hook_line.split("}", 1)[1]
+    assert build_title_ass("   ") is None
