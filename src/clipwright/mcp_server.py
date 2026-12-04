@@ -240,12 +240,15 @@ def rerender_clip(manifest: str, n: int, start: float | None = None, end: float 
         progress.note("waiting for another clipwright call to finish")
         _wait_for(_RUN_LOCK, check)
     try:
-        # read again under the lock: the run we waited for may have replaced this folder's clips
-        clip = _clip(path, n)
-        pipeline.rerender_clip(path, n, clip["start"] if start is None else start,
-                               clip["end"] if end is None else end, log=_stderr_log(lines), layout=layout,
-                               progress=progress)
-        result = _clip(path, n)
+        # the review page may be editing this run too, it's another process
+        with pipeline.editing(path, on_wait=lambda: progress.note("waiting for another edit of this run to finish"),
+                              check=check):
+            # read again under the lock: the run (or edit) we waited for may have changed this clip
+            clip = _clip(path, n)
+            pipeline.rerender_clip(path, n, clip["start"] if start is None else start,
+                                   clip["end"] if end is None else end, log=_stderr_log(lines), layout=layout,
+                                   progress=progress)
+            result = _clip(path, n)
         progress("done", 1.0)
     except ValueError as e:  # bad range or layout: the agent's to fix, the old clip is untouched
         raise ToolError(str(e)) from None

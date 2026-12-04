@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -22,6 +22,7 @@ from . import (
     cache,
     copywriting,
     explain,
+    folderlock,
     jumpcut,
     keywords,
     motion,
@@ -568,6 +569,24 @@ def _saved_cuts(source: Path) -> list[float]:
         return cache.AnalysisCache(source).get_cuts(scenes.THRESHOLD, scenes.FPS) or []
     except OSError:
         return []
+
+
+# in a run folder, next to manifest.json. Held for the whole read-render-write of a clip edit.
+EDIT_LOCK = ".clipwright-edit.lock"
+
+
+@contextlib.contextmanager
+def editing(manifest: Path, on_wait: Callable[[], None] | None = None,
+            check: Callable[[], None] | None = None) -> Iterator[None]:
+    """Holds the run's edit lock for the `with` block, across processes.
+
+    The review page (`serve`) and the MCP server each serialise their own edits, but they're
+    separate processes that can edit the same run: both re-render into the same <clip>.tmp.* names
+    and both read-modify-write manifest.json, so without this the last write drops the other's
+    change. on_wait and check are folderlock.hold's: a note when it has to wait, and a callback
+    between tries that may raise to give up."""
+    with folderlock.hold(manifest.parent / EDIT_LOCK, on_wait=on_wait, check=check):
+        yield
 
 
 def mark_clip(manifest: Path, n: int, keep: bool | None) -> dict[str, Any]:
