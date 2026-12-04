@@ -224,7 +224,7 @@ function renderNotice(job) {
   const link = document.createElement("a");
   link.href = `#${job.superseded_by}`;
   link.textContent = "open the newer run";
-  link.addEventListener("click", (ev) => { ev.preventDefault(); watch(job.superseded_by); });
+  link.addEventListener("click", (ev) => { ev.preventDefault(); watch(job.superseded_by, true); });
   box.append("A newer run replaced these clips, ", link, ".");
 }
 
@@ -446,20 +446,29 @@ function clipCard(job, manifest, clip, n) {
 
 async function poll() {
   clearTimeout(pollTimer);
-  if (!currentJob) return;
+  const id = currentJob;
+  if (!id) return;
   try {
-    const job = await api(`/api/jobs/${encodeURIComponent(currentJob)}`);
+    const job = await api(`/api/jobs/${encodeURIComponent(id)}`);
+    // switched to another job while this request was out: its answer would paint over the new one
+    if (id !== currentJob) return;
     renderStatus(job);
     renderNotice(job);
     renderClips(job);
     if (["downloading", "queued", "running"].includes(job.state)) pollTimer = setTimeout(poll, 1000);
     else $("new-job").querySelector("button").disabled = false;
   } catch (e) {
+    if (id !== currentJob) return;
     if (e.message === "no such job") {
-      // the server was restarted and forgot it, nothing to wait for
+      // the server was restarted and forgot it (or the link is wrong), nothing to wait for. Clear
+      // whatever job was shown before, its clips aren't this one's
+      clearJob();
+      $("status").hidden = false;
+      $("status-line").textContent = `job ${id}`;
+      $("bar").style.width = "0%";
+      $("log").textContent = "";
       $("error").textContent = "that job is gone (the server was restarted), start a new one";
       history.replaceState(null, "", location.pathname);
-      currentJob = null;
       return;
     }
     $("error").textContent = `lost the server: ${e.message}`;
@@ -467,11 +476,38 @@ async function poll() {
   }
 }
 
-function watch(jobId) {
+// push: a new history entry (a job just started, the newer-run link), so Back returns to the
+// job shown before. Otherwise the current entry is updated in place.
+function watch(jobId, push = false) {
   currentJob = jobId;
   shownManifest = null;
-  history.replaceState(null, "", `#${jobId}`);
+  if (push && location.hash.slice(1) !== jobId) history.pushState(null, "", `#${jobId}`);
+  else history.replaceState(null, "", `#${jobId}`);
   poll();
+}
+
+// nothing to show: no job yet, or the hash was cleared and the server has none
+function clearJob() {
+  clearTimeout(pollTimer);
+  currentJob = null;
+  shownManifest = null;
+  $("status").hidden = true;
+  $("summary").hidden = true;
+  $("notice").replaceChildren();
+  $("clips").replaceChildren();
+  // the job that disabled it (started from this tab) isn't shown any more, so nothing to double-submit
+  $("new-job").querySelector("button").disabled = false;
+}
+
+// the job from the address bar, or the newest one when it has none
+async function watchFromHash() {
+  const fromHash = location.hash.slice(1);
+  if (fromHash) return watch(fromHash);
+  const jobs = await api("/api/jobs").catch(() => []);
+  // the hash may have changed again while the list was loading
+  if (location.hash.slice(1)) return;
+  if (jobs.length) watch(jobs[0].id);
+  else clearJob();
 }
 
 // picking a platform fills in its clip lengths, which can still be changed by hand
@@ -515,20 +551,21 @@ $("new-job").addEventListener("submit", async (ev) => {
     const { id } = await api("/api/jobs", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
-    watch(id);
+    watch(id, true);
   } catch (e) {
     $("form-error").textContent = e.message;
     button.disabled = false;
   }
 });
 
+// a pasted link to another job, or Back/Forward between jobs, changes only the hash. watch() sets
+// it with pushState/replaceState, which don't fire this, so only outside changes get here
+window.addEventListener("hashchange", () => {
+  if (location.hash.slice(1) !== currentJob) watchFromHash();
+});
+
 // reopening the page (or refreshing mid-run) picks the job back up
-(async () => {
-  const fromHash = location.hash.slice(1);
-  if (fromHash) return watch(fromHash);
-  const jobs = await api("/api/jobs").catch(() => []);
-  if (jobs.length) watch(jobs[0].id);
-})();
+watchFromHash();
 </script>
 </body>
 </html>
