@@ -550,7 +550,11 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
             if entry.get(key):
                 (out_dir / Path(entry[key]).name).unlink(missing_ok=True)
             entry[key] = None
-    entry.update(start=round(start, 2), end=round(end, 2), length=round(r.length, 2), edited=True)
+    # the score and reasons were worked out for the picked range, so `edited` says the range moved
+    # away from it. A new layout over the same range leaves them true.
+    moved = abs(start - float(entry["start"])) > 0.005 or abs(end - float(entry["end"])) > 0.005
+    entry.update(start=round(start, 2), end=round(end, 2), length=round(r.length, 2),
+                 edited=bool(entry.get("edited")) or moved)
     if layout is not None:
         entry["layout"] = layout
     _write_manifest(manifest, data)

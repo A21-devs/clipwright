@@ -382,6 +382,52 @@ def test_review_page_reads_the_aspect_from_the_manifest(srv):
     assert json.loads(out) == expected
 
 
+def _page_functions(srv, *names: str) -> str:
+    import re
+    body = request(srv, "GET", "/")[2].decode("utf-8")
+    found = []
+    for name in names:
+        fn = re.search(rf"^function {name}\(.*?^\}}", body, re.S | re.M)
+        assert fn is not None, name
+        found.append(fn.group(0))
+    return "\n".join(found)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_review_page_card_layout(srv):
+    import subprocess
+    script = _page_functions(srv, "clipLayout", "editBody") + """
+const m = { render: { layout: "fit" } };
+const clip = { start: 10, end: 20 };
+console.log(JSON.stringify([
+  clipLayout(m, { layout: "crop" }), clipLayout(m, {}), clipLayout({}, {}), clipLayout({ render: {} }, {}),
+  editBody(clip, 10, 20, "fit", "fit"),
+  editBody(clip, 9, 20, "fit", "fit"),
+  editBody(clip, 10, 20, "crop", "fit"),
+  editBody(clip, 9, 21, "crop", "fit"),
+]));"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == [
+        "crop", "fit", "blur", "blur",
+        None,
+        {"start": 9, "end": 20},
+        {"layout": "crop"},
+        {"start": 9, "end": 21, "layout": "crop"},
+    ]
+
+
+def test_review_page_card_layouts_come_from_the_form(srv):
+    import re
+
+    from clipwright.render import LAYOUTS
+    body = request(srv, "GET", "/")[2].decode("utf-8")
+    form = re.search(r'<select name="layout">(.*?)</select>', body, re.S)
+    assert form is not None
+    assert re.findall(r'<option value="([a-z]+)"', form.group(1)) == list(LAYOUTS)
+    # the card copies the form's options instead of keeping its own list
+    assert "document.querySelector('select[name=\"layout\"]').options" in body
+
+
 # --- clip edits ---
 
 def finished_job(srv, video: Path) -> str:
