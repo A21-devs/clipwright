@@ -8,9 +8,8 @@ import time
 from pathlib import Path
 
 import pytest
-from test_server import finished_job, request, srv  # noqa: F401 - srv is a fixture
 
-from clipwright import mcp_server, pipeline, server
+from clipwright import mcp_server, pipeline
 from clipwright.mcp_server import rerender_clip
 
 # Stands in for a clip edit in another process: read the manifest, take a while (the render), write
@@ -44,47 +43,6 @@ def test_two_processes_editing_one_run_both_land(tmp_path: Path):
         assert p.wait(30) == 0
     assert [c.get("layout") for c in json.loads(m.read_text(encoding="utf-8"))["clips"]] == ["crop", "fit"]
     assert not (m.parent / pipeline.EDIT_LOCK).exists()
-
-
-def test_page_edit_is_409_while_another_process_edits(srv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
-    video = tmp_path / "my clip.mp4"
-    video.write_bytes(b"x")
-    job_id = finished_job(srv, video)
-    manifest = tmp_path / "my clip_shorts" / "manifest.json"
-    monkeypatch.setattr(server, "rerender_clip", lambda *a, **k: pytest.fail("rendered while the run was locked"))
-    monkeypatch.setattr(server, "KEEP_WAIT", 0.5)
-    with pipeline.editing(manifest):  # the MCP server, as far as the page can tell
-        for body in ({"start": 9, "end": 15}, {"layout": "crop"}, {"keep": True}):
-            t = time.monotonic()
-            status, _, data = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", body)
-            assert status == 409 and "another clipwright process" in json.loads(data)["error"], body
-            # keep waits a moment for a quick edit to finish, the others give up at once
-            assert time.monotonic() - t < (1.5 if "keep" in body else 0.5)
-    # the job's own lock was let go each time, and the run can be edited again
-    assert request(srv, "POST", f"/api/jobs/{job_id}/clips/1", {"keep": True})[0] == 200
-    assert json.loads(manifest.read_text())["clips"][0]["keep"] is True
-
-
-def test_keep_waits_for_a_short_edit_elsewhere(srv, tmp_path: Path):  # noqa: F811
-    video = tmp_path / "my clip.mp4"
-    video.write_bytes(b"x")
-    job_id = finished_job(srv, video)
-    manifest = tmp_path / "my clip_shorts" / "manifest.json"
-    held, release = threading.Event(), threading.Event()
-
-    def other_process() -> None:
-        with pipeline.editing(manifest):
-            held.set()
-            release.wait(5)
-
-    t = threading.Thread(target=other_process)
-    t.start()
-    assert held.wait(5)
-    threading.Timer(0.5, release.set).start()
-    status, _, _ = request(srv, "POST", f"/api/jobs/{job_id}/clips/2", {"keep": False})
-    t.join(5)
-    assert status == 200
-    assert json.loads(manifest.read_text())["clips"][1]["keep"] is False
 
 
 def test_mcp_rerender_waits_for_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

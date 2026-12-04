@@ -666,6 +666,73 @@ def test_one_edit_at_a_time(srv, video: Path, monkeypatch: pytest.MonkeyPatch):
     assert results == [200]
 
 
+# --- edits from another process (#95) ---
+
+def test_page_edit_is_409_while_another_process_edits(srv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from clipwright import pipeline
+    video = tmp_path / "my clip.mp4"
+    video.write_bytes(b"x")
+    job_id = finished_job(srv, video)
+    manifest = tmp_path / "my clip_shorts" / "manifest.json"
+    monkeypatch.setattr(server, "rerender_clip", lambda *a, **k: pytest.fail("rendered while the run was locked"))
+    monkeypatch.setattr(server, "KEEP_WAIT", 0.5)
+    with pipeline.editing(manifest):  # the MCP server, as far as the page can tell
+        for body in ({"start": 9, "end": 15}, {"layout": "crop"}, {"keep": True}):
+            t = time.monotonic()
+            status, _, data = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", body)
+            assert status == 409 and "another clipwright process" in json.loads(data)["error"], body
+            # keep waits a moment for a quick edit to finish, the others give up at once
+            assert time.monotonic() - t < (1.5 if "keep" in body else 0.5)
+    # the job's own lock was let go each time, and the run can be edited again
+    assert request(srv, "POST", f"/api/jobs/{job_id}/clips/1", {"keep": True})[0] == 200
+    assert json.loads(manifest.read_text())["clips"][0]["keep"] is True
+
+
+def test_keep_waits_for_a_short_edit_elsewhere(srv, tmp_path: Path):
+    from clipwright import pipeline
+    video = tmp_path / "my clip.mp4"
+    video.write_bytes(b"x")
+    job_id = finished_job(srv, video)
+    manifest = tmp_path / "my clip_shorts" / "manifest.json"
+    held, release = threading.Event(), threading.Event()
+
+    def other_process() -> None:
+        with pipeline.editing(manifest):
+            held.set()
+            release.wait(5)
+
+    t = threading.Thread(target=other_process)
+    t.start()
+    assert held.wait(5)
+    threading.Timer(0.5, release.set).start()
+    status, _, _ = request(srv, "POST", f"/api/jobs/{job_id}/clips/2", {"keep": False})
+    t.join(5)
+    assert status == 200
+    assert json.loads(manifest.read_text())["clips"][1]["keep"] is False
+
+
+def test_one_wait_budget_for_both_locks(srv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from clipwright import pipeline
+    video = tmp_path / "my clip.mp4"
+    video.write_bytes(b"x")
+    job_id = finished_job(srv, video)
+    manifest = tmp_path / "my clip_shorts" / "manifest.json"
+    monkeypatch.setattr(server, "KEEP_WAIT", 1.0)
+    real = App.begin_edit
+
+    def slow_begin(self: App, st: Any, wait: float = 0.0) -> None:
+        time.sleep(0.8)  # another keep on the page held the job for most of the budget
+        real(self, st, wait)
+
+    monkeypatch.setattr(App, "begin_edit", slow_begin)
+    with pipeline.editing(manifest):
+        t = time.monotonic()
+        status, _, _ = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", {"keep": True})
+        took = time.monotonic() - t
+    assert status == 409
+    assert took < 1.5, took  # 1.8 s when the file lock got a fresh KEEP_WAIT of its own
+
+
 def test_parse_job_link(monkeypatch: pytest.MonkeyPatch):
     from clipwright import download
     monkeypatch.setattr(download, "available", lambda: True)

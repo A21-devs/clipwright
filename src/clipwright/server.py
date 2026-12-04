@@ -562,13 +562,15 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise _HttpError(HTTPStatus.BAD_REQUEST,
                              'send {"keep": ...}, {"start": ..., "end": ...}, {"layout": ...} or {"copy": ...}')
+        # one budget for both locks: what begin_edit spends waiting for another page edit is gone
+        deadline = time.monotonic() + wait
         try:
             self.app.begin_edit(st, wait)
         except FolderBusy as e:
             raise _HttpError(HTTPStatus.CONFLICT, str(e)) from None
         try:
             # the page's own edits are already one at a time; this waits for the MCP server's
-            with editing(manifest, check=partial(_give_up_at, time.monotonic() + wait)):
+            with editing(manifest, check=partial(_give_up_at, deadline)):
                 action()
             st.manifest = json.loads(manifest.read_text(encoding="utf-8"))
         except FolderBusy as e:
