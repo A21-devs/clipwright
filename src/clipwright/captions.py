@@ -123,16 +123,17 @@ def hook_text(words: Sequence[Word], clip_start: float, clip_end: float) -> str 
     return out or None
 
 
-def build_ass(words: Sequence[Word], clip_start: float, clip_end: float, style: CaptionStyle = CaptionStyle(),
-              width: int = 1080, height: int = 1920, hold_gap: float = 0.6, hook: str | None = None) -> str:
-    """ASS document for the words inside [clip_start, clip_end], with times relative to the clip.
-    `hook` is a title shown at the top for the first HOOK_SECONDS."""
-    inside = [w for w in words if w.end > clip_start and w.start < clip_end]
+def _hook_size(style: CaptionStyle) -> int:
+    return round(style.size * 0.8)
+
+
+def _ass_header(style: CaptionStyle, width: int, height: int) -> str:
+    """[Script Info], the Cap and Hook styles and the [Events] format line."""
     border = 3 if style.box else 1  # 3 = opaque box behind the text, sized by the outline
     back = "&H50000000" if style.box else "&H64000000"
     outline_colour = "&H50000000" if style.box else "&H00000000"
-    hook_size = round(style.size * 0.8)
-    header = (
+    hook_size = _hook_size(style)
+    return (
         "[Script Info]\nScriptType: v4.00+\n"
         f"PlayResX: {width}\nPlayResY: {height}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n"
         "[V4+ Styles]\n"
@@ -146,12 +147,37 @@ def build_ass(words: Sequence[Word], clip_start: float, clip_end: float, style: 
         f"{max(8, hook_size // 5)},0,8,60,60,{round(height * 0.09)},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
+
+
+def _hook_lines(hook: str, style: CaptionStyle, width: int) -> str:
+    """The hook title as ASS text: wrapped to the frame width, at most three lines."""
+    per_line = max(12, int((width - 160) / (_hook_size(style) * 0.6)))
+    return "\\N".join(_escape(line) for line in wrap(hook.strip(), per_line)[:3])
+
+
+def build_title_ass(hook: str, style: CaptionStyle = CaptionStyle(), width: int = 1080,
+                    height: int = 1920) -> str | None:
+    """ASS document with only the hook title, for burning onto a cover frame: the same style and
+    place as the hook in the clip, but on screen the whole time and without the fade-in, so any
+    frame gets all of it. None for a blank title."""
+    if not hook.strip():
+        return None
+    end = _ts(10 * 3600 - 1)  # the cover frame keeps its time in the clip, so cover all of it
+    text = _hook_lines(hook, style, width)
+    return _ass_header(style, width, height) + f"Dialogue: 1,{_ts(0)},{end},Hook,,0,0,0,,{text}\n"
+
+
+def build_ass(words: Sequence[Word], clip_start: float, clip_end: float, style: CaptionStyle = CaptionStyle(),
+              width: int = 1080, height: int = 1920, hold_gap: float = 0.6, hook: str | None = None) -> str:
+    """ASS document for the words inside [clip_start, clip_end], with times relative to the clip.
+    `hook` is a title shown at the top for the first HOOK_SECONDS."""
+    inside = [w for w in words if w.end > clip_start and w.start < clip_end]
+    header = _ass_header(style, width, height)
     hi = _ass_color(style.highlight)
     lines: list[str] = []
     if hook and hook.strip():
-        per_line = max(12, int((width - 160) / (hook_size * 0.6)))
-        text = "\\N".join(_escape(line) for line in wrap(hook.strip(), per_line)[:3])
         until = min(HOOK_SECONDS, clip_end - clip_start)
+        text = _hook_lines(hook, style, width)
         lines.append(f"Dialogue: 1,{_ts(0)},{_ts(until)},Hook,,0,0,0,,{{\\fad(120,250)}}{text}")
     groups = group_words(inside, style.max_words, style.max_chars, max_gap=hold_gap)
     for g, group in enumerate(groups):

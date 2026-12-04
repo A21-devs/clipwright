@@ -77,3 +77,66 @@ def test_cover_matches_the_clip_without_the_caption(tmp_path: Path):
     assert caption.any(), "the clip frame should have a caption on it"
     # everywhere else the cover is the clip's frame, give or take two encodes
     assert float(rows[~caption].mean()) < 4.0
+
+
+def test_cover_burns_the_title_at_full_size_before_scaling():
+    cmd = cover_command(INFO, 5.0, Path("c.jpg"), RenderOptions(), title_file="_t.ass")
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    # at the clip's frame size, like in the clip, then scaled down with the picture
+    assert graph.endswith(";[vout]ass=_t.ass[titled];[titled]scale=720:-2[cover]")
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_cover_title_matches_the_hook_in_the_clip(tmp_path: Path):
+    from clipwright.captions import build_title_ass
+
+    src = tmp_path / "src.mp4"
+    make_video(src, duration=20)
+    info = probe(src)
+    opts = RenderOptions(layout="blur", encoder="libx264", normalize_audio=False)
+    hook = "This one move won the whole round"
+    (tmp_path / "c.ass").write_text(build_ass([], 10.0, 16.0, hook=hook), encoding="utf-8")
+    clip = tmp_path / "c.mp4"
+    render(info, 10.0, 16.0, clip, opts, "c.ass", workdir=tmp_path)
+
+    grab(clip, 1.5, tmp_path / "from_clip.jpg")  # inside HOOK_SECONDS, after the fade-in
+    title_ass = build_title_ass(hook)
+    # a relative source path and a cover in another folder: ffmpeg runs in the cover's folder
+    covers = tmp_path / "covers"
+    covers.mkdir()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.chdir(tmp_path)
+        render_cover(probe(Path("src.mp4")), 11.5, Path("covers/titled.jpg"), opts, clip_time=1.5,
+                     title_ass=title_ass)
+    render_cover(info, 11.5, covers / "clean.jpg", opts, clip_time=1.5)
+    assert sorted(p.name for p in covers.iterdir()) == ["clean.jpg", "titled.jpg"]  # temp .ass removed
+
+    clip_frame, titled, clean = (_gray(p) for p in (tmp_path / "from_clip.jpg", covers / "titled.jpg",
+                                                     covers / "clean.jpg"))
+    title_rows = np.abs(titled - clean).mean(axis=1) > 12
+    assert title_rows.any(), "the title should be on the cover"
+    assert title_rows[: len(title_rows) // 3].sum() > 20  # a few lines of text in the top third
+    assert not title_rows[len(title_rows) // 2:].any()  # top of the frame only, like the hook
+    # and it's the clip's hook: same place and size, give or take two encodes
+    assert float(np.abs(titled - clip_frame).mean()) < 4.0
+
+
+def test_cover_title_temp_names_differ_per_clip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import clipwright.render as render_mod
+
+    names: list[str] = []
+
+    def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        graph = cmd[cmd.index("-filter_complex") + 1]
+        name = graph.split("ass=", 1)[1].split("[", 1)[0]
+        assert (kw["cwd"] / name).is_file()  # type: ignore[operator]
+        names.append(name)
+        Path(cmd[-1]).write_bytes(b"jpg")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(render_mod.subprocess, "run", fake_run)
+    for stem in ("speech_clip01.tmp", "speech_clip02.tmp"):
+        render_cover(INFO, 1.0, tmp_path / f"{stem}.jpg", RenderOptions(), title_ass="x")
+    assert len(set(names)) == 2, names
+    assert not list(tmp_path.glob("*.ass"))
