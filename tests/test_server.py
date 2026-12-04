@@ -439,6 +439,104 @@ def test_rerender_goes_through_rerender_clip(srv, video: Path, monkeypatch: pyte
     assert st["manifest"]["clips"][0]["end"] == 16.5 and st["log"][-1] == "re-rendering"
 
 
+def _recording_rerender(calls: list[tuple[Any, ...]]):
+    def fake(manifest: Path, n: int, start: float, end: float, log, layout: str | None = None) -> dict[str, Any]:
+        calls.append((n, start, end, layout))
+        data = json.loads(manifest.read_text())
+        entry = data["clips"][n - 1]
+        entry.update(start=start, end=end)
+        if layout is not None:
+            entry["layout"] = layout
+        manifest.write_text(json.dumps(data))
+        return dict(entry)
+    return fake
+
+
+def test_layout_with_a_range(srv, video: Path, monkeypatch: pytest.MonkeyPatch):
+    job_id = finished_job(srv, video)
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(server, "rerender_clip", _recording_rerender(calls))
+    status, _, body = request(srv, "POST", f"/api/jobs/{job_id}/clips/2", {"start": 19, "end": 26, "layout": "crop"})
+    assert status == 200, body
+    assert calls == [(2, 19, 26, "crop")]
+    assert json.loads(body)["manifest"]["clips"][1]["layout"] == "crop"
+
+
+def test_layout_on_its_own_keeps_the_range(srv, video: Path, monkeypatch: pytest.MonkeyPatch):
+    job_id = finished_job(srv, video)
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(server, "rerender_clip", _recording_rerender(calls))
+    status, _, body = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", {"layout": "fit"})
+    assert status == 200, body
+    # fake_run made clip 1 from 10 to 15
+    assert calls == [(1, 10.0, 15.0, "fit")]
+    clip = json.loads(body)["manifest"]["clips"][0]
+    assert (clip["start"], clip["end"], clip["layout"]) == (10.0, 15.0, "fit")
+
+
+def test_a_plain_trim_sends_no_layout(srv, video: Path, monkeypatch: pytest.MonkeyPatch):
+    job_id = finished_job(srv, video)
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(server, "rerender_clip", _recording_rerender(calls))
+    assert request(srv, "POST", f"/api/jobs/{job_id}/clips/1", {"start": 9, "end": 15})[0] == 200
+    assert calls == [(1, 9, 15, None)]
+
+
+@pytest.mark.parametrize("layout", ["stretch", 3, ["crop"], ""])
+def test_bad_layout_is_400_and_renders_nothing(srv, video: Path, monkeypatch: pytest.MonkeyPatch, layout: object):
+    job_id = finished_job(srv, video)
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(server, "rerender_clip", _recording_rerender(calls))
+    for body in ({"layout": layout}, {"start": 9, "end": 15, "layout": layout}):
+        status, _, data = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", body)
+        assert status == 400 and "layout must be one of" in json.loads(data)["error"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("body", [{"keep": True, "layout": "crop"}, {"copy": None, "layout": "crop"}])
+def test_layout_with_keep_or_copy_is_400(srv, video: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]):
+    job_id = finished_job(srv, video)
+    status, _, data = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", body)
+    assert status == 400 and "on its own" in json.loads(data)["error"]
+    on_disk = json.loads((video.parent / "my clip_shorts" / "manifest.json").read_text())
+    assert "keep" not in on_disk["clips"][0]
+
+
+@pytest.mark.parametrize(("entry", "render", "layout"), [
+    ({"layout": "crop"}, {"layout": "blur"}, "crop"),  # the clip's own layout
+    ({}, {"layout": "fit"}, "fit"),                     # the run's
+    ({}, None, "blur"),                                 # a manifest from before render was saved
+])
+def test_same_layout_renders_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                     entry: dict[str, Any], render: dict[str, Any] | None, layout: str):
+    manifest = tmp_path / "manifest.json"
+    data: dict[str, Any] = {"clips": [{"start": 1.0, "end": 9.0, "file": "a.mp4", **entry}]}
+    if render is not None:
+        data["render"] = render
+    manifest.write_text(json.dumps(data))
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(server, "rerender_clip", _recording_rerender(calls))
+    assert server._relayout(manifest, 1, layout, print)["start"] == 1.0
+    assert calls == []
+    other = "follow" if layout != "follow" else "fit"
+    server._relayout(manifest, 1, other, print)
+    assert calls == [(1, 1.0, 9.0, other)]
+
+
+def test_speaker_layout_without_opencv_is_400(srv, video: Path, monkeypatch: pytest.MonkeyPatch):
+    job_id = finished_job(srv, video)
+    monkeypatch.setattr("clipwright.speaker.available", lambda: False)
+    status, _, data = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", {"layout": "speaker"})
+    assert status == 400 and "OpenCV" in json.loads(data)["error"]
+
+
+def test_layout_for_a_missing_clip_is_400(srv, video: Path, monkeypatch: pytest.MonkeyPatch):
+    job_id = finished_job(srv, video)
+    monkeypatch.setattr(server, "rerender_clip", _recording_rerender([]))
+    status, _, data = request(srv, "POST", f"/api/jobs/{job_id}/clips/3", {"layout": "crop"})
+    assert status == 400 and "doesn't exist" in json.loads(data)["error"]
+
+
 @pytest.mark.parametrize(("path", "body", "status", "msg"), [
     ("clips/1", {"keep": "yes"}, 400, "keep must be"),
     ("clips/1", {"start": 1}, 400, "send"),

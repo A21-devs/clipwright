@@ -27,6 +27,7 @@ import time
 import traceback
 import uuid
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from http import HTTPStatus
@@ -363,6 +364,19 @@ class App:
             self._fail(st, e)
 
 
+def _relayout(manifest: Path, n: int, layout: str, log: Callable[[str], None]) -> dict[str, Any]:
+    """Re-renders clip n over its current range with a different layout. Nothing to do (and the
+    entry as it is) when the clip already has that layout."""
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    clips = data["clips"]
+    if not 1 <= n <= len(clips):
+        raise ValueError(f"clip {n} doesn't exist, this run has {len(clips)}")
+    clip: dict[str, Any] = clips[n - 1]
+    if layout == (clip.get("layout") or (data.get("render") or {}).get("layout", "blur")):
+        return dict(clip)
+    return rerender_clip(manifest, n, clip["start"], clip["end"], log=log, layout=layout)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "clipwright"
     app: App  # set on the subclass made by make_server
@@ -498,10 +512,20 @@ class Handler(BaseHTTPRequestHandler):
         if st.state != "done" or st.out_dir is None:
             raise _HttpError(HTTPStatus.CONFLICT, "the job isn't finished")
         out_dir = st.out_dir
+        manifest = out_dir / "manifest.json"
+        layout = body.get("layout")
+        if layout is not None:
+            try:
+                layout = check_layout(layout)
+            except ValueError as e:
+                raise _HttpError(HTTPStatus.BAD_REQUEST, str(e)) from None
+            if "keep" in body or "copy" in body:
+                # either would win below and the layout would be dropped without a word
+                raise _HttpError(HTTPStatus.BAD_REQUEST, "send layout with start and end, or on its own")
         if "keep" in body:
             if body["keep"] is not None and not isinstance(body["keep"], bool):
                 raise _HttpError(HTTPStatus.BAD_REQUEST, "keep must be true, false or null")
-            action = partial(mark_clip, out_dir / "manifest.json", int(number), body["keep"])
+            action = partial(mark_clip, manifest, int(number), body["keep"])
             # marking takes milliseconds, so clicking Keep on one clip right after another just queues up.
             # During a re-render (seconds) it still gives up and says busy.
             wait = KEEP_WAIT
@@ -510,7 +534,9 @@ class Handler(BaseHTTPRequestHandler):
             if not all(isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
                        for v in (start, end)):
                 raise _HttpError(HTTPStatus.BAD_REQUEST, "start and end must be numbers of seconds")
-            action = partial(rerender_clip, out_dir / "manifest.json", int(number), start, end, log=st.add_log)
+            action = partial(rerender_clip, manifest, int(number), start, end, log=st.add_log)
+            if layout is not None:  # otherwise the clip keeps the layout saved on its entry
+                action = partial(action, layout=layout)
             wait = 0.0
         elif "copy" in body:
             backend, model = body["copy"], body.get("copy_model")
@@ -521,18 +547,23 @@ class Handler(BaseHTTPRequestHandler):
             if model is not None and (not isinstance(model, str) or not COPY_MODEL_NAME.fullmatch(model)):
                 raise _HttpError(HTTPStatus.BAD_REQUEST, "copy_model must be a model name like llama3.2 or qwen2.5:7b")
             # null means "whatever the run used"
-            action = partial(write_clip_copy, out_dir / "manifest.json", int(number), backend, model, log=st.add_log)
+            action = partial(write_clip_copy, manifest, int(number), backend, model, log=st.add_log)
+            wait = 0.0
+        elif layout is not None:
+            # a new layout on its own keeps the clip's range, read under the edit lock so a trim that
+            # just finished isn't undone
+            action = partial(_relayout, manifest, int(number), layout, st.add_log)
             wait = 0.0
         else:
             raise _HttpError(HTTPStatus.BAD_REQUEST,
-                             'send {"keep": ...}, {"start": ..., "end": ...} or {"copy": ...}')
+                             'send {"keep": ...}, {"start": ..., "end": ...}, {"layout": ...} or {"copy": ...}')
         try:
             self.app.begin_edit(st, wait)
         except FolderBusy as e:
             raise _HttpError(HTTPStatus.CONFLICT, str(e)) from None
         try:
             action()
-            st.manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            st.manifest = json.loads(manifest.read_text(encoding="utf-8"))
         except ValueError as e:
             raise _HttpError(HTTPStatus.BAD_REQUEST, str(e)) from None
         except copywriting.CopyError as e:  # the AI backend failed or isn't there, not our fault or the page's
