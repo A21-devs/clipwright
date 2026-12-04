@@ -428,6 +428,16 @@ def test_review_page_card_layouts_come_from_the_form(srv):
     assert "document.querySelector('select[name=\"layout\"]').options" in body
 
 
+def test_review_page_follows_the_hash(srv):
+    body = request(srv, "GET", "/")[2].decode("utf-8")
+    assert 'window.addEventListener("hashchange"' in body
+    # a started job and the newer-run link get their own history entry, so Back goes to the last job
+    assert body.count("history.pushState(") == 1
+    assert "watch(id, true)" in body and "watch(job.superseded_by, true)" in body
+    # a poll that comes back after switching jobs is dropped instead of drawing the old job
+    assert body.count("if (id !== currentJob) return;") == 2
+
+
 # --- clip edits ---
 
 def finished_job(srv, video: Path) -> str:
