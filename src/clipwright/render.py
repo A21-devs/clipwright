@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -293,7 +295,10 @@ def render_cover(info: MediaInfo, at: float, out: Path, opts: RenderOptions, cro
         # same trick as render(): a safe bare name in ffmpeg's working folder, so the filter graph
         # needs no path escaping. Next to the cover, which is a folder we can write to.
         folder = out.resolve().parent
-        title = folder / f"_clipwright_cover_{out.stem.encode().hex()[:16]}.ass"
+        # unique per cover and process: covers of other clips (or another process's) can be made
+        # in the same folder at the same time
+        key = hashlib.sha1(f"{out.resolve()}|{os.getpid()}".encode()).hexdigest()[:16]
+        title = folder / f"_clipwright_cover_{key}.ass"
         title.write_text(title_ass, encoding="utf-8")
         try:
             cmd = cover_command(replace(info, path=info.path.resolve()), at, out.resolve(), opts, crop_x,

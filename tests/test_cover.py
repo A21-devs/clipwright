@@ -120,3 +120,23 @@ def test_cover_title_matches_the_hook_in_the_clip(tmp_path: Path):
     assert not title_rows[len(title_rows) // 2:].any()  # top of the frame only, like the hook
     # and it's the clip's hook: same place and size, give or take two encodes
     assert float(np.abs(titled - clip_frame).mean()) < 4.0
+
+
+def test_cover_title_temp_names_differ_per_clip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import clipwright.render as render_mod
+
+    names: list[str] = []
+
+    def fake_run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        graph = cmd[cmd.index("-filter_complex") + 1]
+        name = graph.split("ass=", 1)[1].split("[", 1)[0]
+        assert (kw["cwd"] / name).is_file()  # type: ignore[operator]
+        names.append(name)
+        Path(cmd[-1]).write_bytes(b"jpg")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(render_mod.subprocess, "run", fake_run)
+    for stem in ("speech_clip01.tmp", "speech_clip02.tmp"):
+        render_cover(INFO, 1.0, tmp_path / f"{stem}.jpg", RenderOptions(), title_ass="x")
+    assert len(set(names)) == 2, names
+    assert not list(tmp_path.glob("*.ass"))
