@@ -365,11 +365,15 @@ class App:
 
 
 def _relayout(manifest: Path, n: int, layout: str, log: Callable[[str], None]) -> dict[str, Any]:
-    """Re-renders clip n over its current range with a different layout."""
-    clips = json.loads(manifest.read_text(encoding="utf-8"))["clips"]
+    """Re-renders clip n over its current range with a different layout. Nothing to do (and the
+    entry as it is) when the clip already has that layout."""
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    clips = data["clips"]
     if not 1 <= n <= len(clips):
         raise ValueError(f"clip {n} doesn't exist, this run has {len(clips)}")
-    clip = clips[n - 1]
+    clip: dict[str, Any] = clips[n - 1]
+    if layout == (clip.get("layout") or (data.get("render") or {}).get("layout", "blur")):
+        return dict(clip)
     return rerender_clip(manifest, n, clip["start"], clip["end"], log=log, layout=layout)
 
 
@@ -515,6 +519,9 @@ class Handler(BaseHTTPRequestHandler):
                 layout = check_layout(layout)
             except ValueError as e:
                 raise _HttpError(HTTPStatus.BAD_REQUEST, str(e)) from None
+            if "keep" in body or "copy" in body:
+                # either would win below and the layout would be dropped without a word
+                raise _HttpError(HTTPStatus.BAD_REQUEST, "send layout with start and end, or on its own")
         if "keep" in body:
             if body["keep"] is not None and not isinstance(body["keep"], bool):
                 raise _HttpError(HTTPStatus.BAD_REQUEST, "keep must be true, false or null")
