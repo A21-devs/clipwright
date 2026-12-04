@@ -223,6 +223,19 @@ def test_layout_override_applies_to_one_clip_and_sticks(tmp_path: Path, monkeypa
     assert data["render"]["layout"] == "fit"
 
 
+def test_edited_means_the_range_moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest = fake_run(tmp_path)  # clip 1 is 10-15
+    _capture_layouts(monkeypatch)
+    # a new layout over the same range: the score still belongs to it
+    assert rerender_clip(manifest, 1, 10, 15, log=lambda _m: None, layout="crop")["edited"] is False
+    assert rerender_clip(manifest, 1, 10.001, 15, log=lambda _m: None, layout="blur")["edited"] is False
+    assert rerender_clip(manifest, 1, 11, 15, log=lambda _m: None)["edited"] is True
+    # trimming back to the picked range doesn't make the score right again, nothing remembers it
+    assert rerender_clip(manifest, 1, 10, 15, log=lambda _m: None)["edited"] is True
+    assert rerender_clip(manifest, 1, 10, 15, log=lambda _m: None, layout="fit")["edited"] is True
+    assert json.loads(manifest.read_text())["clips"][0]["edited"] is True
+
+
 def test_bad_layout_is_refused_before_rendering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     manifest = fake_run(tmp_path)
     before = manifest.read_text()
