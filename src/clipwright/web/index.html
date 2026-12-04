@@ -66,6 +66,7 @@
   .clip .nudge { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
   .clip .nudge span { width: 34px; }
   .clip .nudge button { padding: 3px 8px; font-size: 13px; }
+  .clip .nudge select { padding: 3px 6px; font-size: 13px; }
   .clip.busy video { opacity: .3; }
   .clip .actions + .actions { margin-top: 0; }
   /* Windows paths have no spaces to break on, without this they push the page wider than a phone */
@@ -253,6 +254,19 @@ function clipAspect(manifest) {
   return w > 0 && h > 0 ? [w, h] : [9, 16];
 }
 
+// the layout a clip was rendered with: its own (set by a re-render), else the run's, else the default
+function clipLayout(manifest, clip) {
+  return clip.layout || manifest.render?.layout || "blur";
+}
+
+// what Re-render sends: the range only if it moved, the layout only if it changed (null: nothing to do)
+function editBody(clip, start, end, layout, saved) {
+  const body = {};
+  if (start !== clip.start || end !== clip.end) Object.assign(body, { start, end });
+  if (layout !== saved) body.layout = layout;
+  return Object.keys(body).length ? body : null;
+}
+
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -280,10 +294,11 @@ function clipCard(job, manifest, clip, n) {
   const video = el("video");
   video.controls = true;
   video.preload = "metadata";
-  // the file name stays the same after a re-render, so make the URL change with the times
-  const src = `${fileUrl(job.id, clip.file)}?t=${clip.start}-${clip.end}`;
+  // the file name stays the same after a re-render, so make the URL change with the times and layout
+  const version = `${clip.start}-${clip.end}-${clipLayout(manifest, clip)}`;
+  const src = `${fileUrl(job.id, clip.file)}?t=${version}`;
   video.src = src;
-  if (clip.thumbnail) video.poster = `${fileUrl(job.id, clip.thumbnail)}?t=${clip.start}-${clip.end}`;
+  if (clip.thumbnail) video.poster = `${fileUrl(job.id, clip.thumbnail)}?t=${version}`;
 
   const meta = el("div", "meta");
   const times = el("div", "times");
@@ -291,15 +306,24 @@ function clipCard(job, manifest, clip, n) {
   const why = el("div", "why", clip.reasons.length ? clip.reasons.join(", ") : "no standout signal");
   const err = el("div", "error");
 
-  // nudging: changes are local until Re-render is pressed
+  // nudging and the layout select: changes are local until Re-render is pressed
   const key = `${job.id}/${clip.file}`;
-  let { start, end } = pending.get(key) ?? clip;
+  const saved = clipLayout(manifest, clip);
+  let { start, end, layout } = pending.get(key) ?? { start: clip.start, end: clip.end, layout: saved };
+  const layoutSelect = el("select");
+  // same choices as the new-job form, so a layout added there shows up here too
+  for (const opt of document.querySelector('select[name="layout"]').options) {
+    layoutSelect.append(new Option(opt.textContent, opt.value));
+  }
+  layoutSelect.value = layout;
+  layoutSelect.addEventListener("change", () => { layout = layoutSelect.value; showTimes(); });
   const showTimes = () => {
-    const changed = start !== clip.start || end !== clip.end;
-    if (changed) pending.set(key, { start, end });
+    const moved = start !== clip.start || end !== clip.end;
+    const changed = moved || layout !== saved;
+    if (changed) pending.set(key, { start, end, layout });
     else pending.delete(key);
     // with jump cuts the file is shorter than its range. Only known for the rendered range
-    const cutLen = !changed && clip.length != null && clip.end - clip.start - clip.length > 0.05
+    const cutLen = !moved && clip.length != null && clip.end - clip.start - clip.length > 0.05
       ? `, ${clip.length.toFixed(1)}s after cuts` : "";
     times.textContent = `${fmt(start)} - ${fmt(end)}  (${(end - start).toFixed(1)}s${cutLen})${changed ? "  edited" : ""}`;
     rerender.disabled = !changed;
@@ -315,19 +339,27 @@ function clipCard(job, manifest, clip, n) {
   const endRow = el("div", "nudge");
   endRow.append(el("span", null, "end"), button("-1s", nudge("end", -1)), button("+1s", nudge("end", 1)));
 
-  const reset = button("Reset", () => { start = clip.start; end = clip.end; err.textContent = ""; showTimes(); });
+  const layoutRow = el("div", "nudge");
+  layoutRow.append(el("span", null, "layout"), layoutSelect);
+
+  const reset = button("Reset", () => {
+    start = clip.start; end = clip.end; layout = layoutSelect.value = saved;
+    err.textContent = ""; showTimes();
+  });
   const rerender = button("Re-render", async () => {
     if (end - start < 1) { err.textContent = "a clip has to be at least 1s long"; return; }
+    const body = editBody(clip, start, end, layout, saved);
+    if (!body) return;
     err.textContent = "";
     card.classList.add("busy");
-    rerender.disabled = reset.disabled = true;
+    rerender.disabled = reset.disabled = layoutSelect.disabled = true;
     rerender.textContent = "Rendering...";
     // let go of the file first: on Windows the server can't replace a file that's still being streamed
     video.pause();
     video.removeAttribute("src");
     video.load();
     try {
-      const updated = await editClip(job, n, { start, end });
+      const updated = await editClip(job, n, body);
       pending.delete(key);
       renderStatus(updated);
       renderClips(updated);  // manifest changed, so this rebuilds every card with fresh URLs
@@ -335,6 +367,7 @@ function clipCard(job, manifest, clip, n) {
       err.textContent = `re-render failed: ${e.message}`;
       video.src = src;
       rerender.textContent = "Re-render";
+      layoutSelect.disabled = false;
       card.classList.remove("busy");
       showTimes();
     }
@@ -403,7 +436,7 @@ function clipCard(job, manifest, clip, n) {
   });
   const titleRow = el("div", "actions");
   titleRow.append(writeTitle);
-  meta.append(times, score, why, post, files, startRow, endRow, editRow, keepRow);
+  meta.append(times, score, why, post, files, startRow, endRow, layoutRow, editRow, keepRow);
   // a title is written from the transcript, without one there's nothing to send
   if (manifest.words) meta.append(titleRow);
   meta.append(err);
