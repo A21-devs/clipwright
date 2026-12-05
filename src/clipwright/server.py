@@ -51,6 +51,9 @@ DRAIN_MAX = 1024 * 1024
 DRAIN_SECONDS = 2.0  # and gives up after this long, a client that never sends its body gets the error anyway
 LOG_LINES = 200
 CHUNK = 256 * 1024
+# how long a client gets to send its request line, headers and body. Without a limit a client
+# that dies mid-request (or the MCP server killed while posting) leaves a thread blocked forever.
+REQUEST_SECONDS = 10.0
 KEEP_WAIT = 2.0  # seconds a keep/drop waits for another edit of the same job to finish
 MODEL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 # ollama tags (qwen2.5:7b) and OpenAI-style ids (org/model) are wider than whisper names
@@ -387,6 +390,12 @@ class Handler(BaseHTTPRequestHandler):
     app: App  # set on the subclass made by make_server
     _body_read = False  # whether this request's body has been read (or dropped), see _discard_body
 
+    def setup(self) -> None:
+        super().setup()
+        # reading the request line and headers times out (handle_one_request then just closes the
+        # connection), the body has its own deadline in _read_body. _send_file lifts it.
+        self.connection.settimeout(REQUEST_SECONDS)
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
         pass  # the default prints every request, including each Range chunk of a playing video
 
@@ -421,24 +430,34 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not 0 < left <= DRAIN_MAX:
             return
-        # the socket has no timeout of its own, without one a client that declares a body and never
-        # sends it would hold this thread forever (an error used to go out without waiting for it)
-        deadline = time.monotonic() + DRAIN_SECONDS
+        # a short deadline: the client gets the error whether it sends the body or not
+        self._read_body(left, DRAIN_SECONDS, keep=False)
+
+    def _read_body(self, length: int, seconds: float, keep: bool = True) -> bytes | None:
+        """Reads `length` bytes of body within `seconds` in all (the socket timeout alone is per
+        read, so a client sending a byte at a time could take forever). None if they didn't all
+        arrive in time or the client went away. With keep=False the bytes are dropped as they come."""
+        deadline = time.monotonic() + seconds
         before = self.connection.gettimeout()
+        parts: list[bytes] = []
+        left = length
         try:
             while left > 0:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    break
+                    return None
                 self.connection.settimeout(remaining)
                 chunk = self.rfile.read1(min(left, CHUNK))
                 if not chunk:
-                    break
+                    return None
+                if keep:
+                    parts.append(chunk)
                 left -= len(chunk)
-        except OSError:  # timed out or reset: send the error and let the connection close
-            pass
+        except OSError:  # timed out or reset
+            return None
         finally:
             self.connection.settimeout(before)
+        return b"".join(parts)
 
     def _host_ok(self) -> bool:
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
@@ -458,8 +477,11 @@ class Handler(BaseHTTPRequestHandler):
         if length > MAX_BODY:
             raise _HttpError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request body too large")
         self._body_read = True
+        raw = self._read_body(length, REQUEST_SECONDS)
+        if raw is None:
+            raise _HttpError(HTTPStatus.REQUEST_TIMEOUT, f"the request body didn't arrive within {REQUEST_SECONDS:g}s")
         try:
-            body = json.loads(self.rfile.read(length) or b"{}")
+            body = json.loads(raw or b"{}")
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise _HttpError(HTTPStatus.BAD_REQUEST, "body is not valid JSON") from None
         if not isinstance(body, dict):
@@ -640,6 +662,9 @@ class Handler(BaseHTTPRequestHandler):
         if status == HTTPStatus.PARTIAL_CONTENT:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
+        # a paused video stops reading and the send blocks; that's not a dead client, so the
+        # request timeout from setup() doesn't apply here
+        self.connection.settimeout(None)
         with f.open("rb") as fh:
             fh.seek(start)
             left = end - start + 1

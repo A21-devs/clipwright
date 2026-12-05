@@ -1,5 +1,6 @@
 import http.client
 import json
+import select
 import shutil
 import socket
 import threading
@@ -277,6 +278,85 @@ def test_error_doesnt_wait_forever_for_a_body_that_never_comes(srv, monkeypatch:
         reply = c.recv(100)
     assert reply.startswith(b"HTTP/1.0 415")
     assert time.perf_counter() - t < 3
+
+
+def read_all(c: socket.socket) -> bytes:
+    out = b""
+    while chunk := c.recv(4096):
+        out += chunk
+    return out
+
+
+def test_body_that_never_arrives_gets_408(srv, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(server, "REQUEST_SECONDS", 0.3)
+    with socket.create_connection(srv, timeout=5) as c:
+        c.sendall(b'POST /api/jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n'
+                  b'Content-Length: 500\r\n\r\n{"video":')
+        t = time.perf_counter()
+        reply = read_all(c)
+    assert reply.startswith(b"HTTP/1.0 408")
+    assert b"didn't arrive within 0.3s" in reply
+    assert time.perf_counter() - t < 3
+
+
+def test_body_sent_a_byte_at_a_time_still_times_out(srv, monkeypatch: pytest.MonkeyPatch):
+    # each byte comes well within the socket timeout, the deadline is for the whole body
+    monkeypatch.setattr(server, "REQUEST_SECONDS", 0.5)
+    with socket.create_connection(srv, timeout=5) as c:
+        c.sendall(b"POST /api/jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                  b"Content-Length: 100\r\n\r\n")
+        t = time.perf_counter()
+        for b in b'{"video": "x"' + b" " * 80:
+            c.sendall(bytes([b]))
+            # stop as soon as the answer is there: bytes the server never reads would make
+            # Windows reset the connection on close and the answer could be lost
+            if select.select([c], [], [], 0.05)[0]:
+                break
+        reply = read_all(c)
+    assert reply.startswith(b"HTTP/1.0 408")
+    assert time.perf_counter() - t < 2  # sending all 93 bytes would take 4.6 s
+
+
+def test_headers_that_never_finish_close_the_connection(srv, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(server, "REQUEST_SECONDS", 0.3)
+    with socket.create_connection(srv, timeout=5) as c:
+        c.sendall(b"POST /api/jobs HTTP/1.1\r\nHost: 127.0.0.1\r\n")  # no blank line
+        t = time.perf_counter()
+        assert c.recv(100) == b""
+    assert time.perf_counter() - t < 3
+
+
+def test_a_slow_body_within_the_limit_is_fine(srv, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setattr(server, "REQUEST_SECONDS", 2.0)
+    v = tmp_path / "a.mp4"
+    v.write_bytes(b"x")
+    body = json.dumps({"video": str(v)}).encode()
+    with socket.create_connection(srv, timeout=5) as c:
+        c.sendall(b"POST /api/jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                  b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n")
+        c.sendall(body[:5])
+        time.sleep(0.4)
+        c.sendall(body[5:])
+        assert c.recv(100).startswith(b"HTTP/1.0 201")
+
+
+def test_paused_video_is_not_cut_off_by_the_request_timeout(srv, video: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(server, "REQUEST_SECONDS", 0.3)
+    job_id = json.loads(request(srv, "POST", "/api/jobs", {"video": str(video)})[2])["id"]
+    st = wait_done(srv, job_id)
+    big = Path(st["out_dir"]) / "my clip_clip01.mp4"
+    size = 48 * 1024 * 1024  # far more than both socket buffers hold, so the server's send blocks
+    big.write_bytes(bytes(size))
+    with socket.socket() as c:
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+        c.settimeout(5)
+        c.connect(srv)
+        c.sendall(f"GET /api/jobs/{job_id}/files/my%20clip_clip01.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode())
+        got = len(c.recv(65536))
+        time.sleep(1.0)  # paused, more than three times the request timeout
+        while chunk := c.recv(1 << 20):
+            got += len(chunk)
+    assert got > size  # headers plus the whole file
 
 
 def test_negative_content_length_is_400_not_a_hang(srv):
