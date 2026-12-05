@@ -9,7 +9,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import __version__, copywriting, download, keywords, progressbar, speaker
 from .captions import STYLES
@@ -123,7 +123,8 @@ def describe(e: BaseException) -> str:
         # Python's own message is the whole argv repr, full tool path first. The tool's name and
         # its stderr say more; the command is one CLIPWRIGHT_DEBUG=1 away
         cmd = e.cmd if isinstance(e.cmd, (list, tuple)) else str(e.cmd).split()
-        tool = Path(str(cmd[0])).stem if cmd else "a command"
+        # either separator: Path on Linux keeps a backslash as part of the name
+        tool = PurePosixPath(str(cmd[0]).replace("\\", "/")).stem if cmd else "a command"
         text = f"{tool} failed (exit {e.returncode})"
     else:
         text = str(e).strip() or type(e).__name__
