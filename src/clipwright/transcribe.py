@@ -99,12 +99,15 @@ def _offline() -> bool:
     return bool(constants.HF_HUB_OFFLINE)
 
 
-# Long audio goes to whisper in windows of about this many seconds, so only one window's
-# samples (10 min = 38 MB of float32) and whisper's features for it are in memory at a time.
-WINDOW_SECONDS = 600.0
+# Long audio goes to whisper in windows of about this many seconds, so only one window is in
+# memory at a time. What decides the size is faster-whisper's feature extraction, which peaks at
+# about 1 MB per second of audio it's given (587 MB for 10 minutes, 117 MB for 2; the samples
+# themselves are 64 kB a second). Whisper reads 30 s at a time anyway, so a cut at a quiet point
+# every 2 minutes costs little.
+WINDOW_SECONDS = 120.0
 # each cut is moved to the quietest hop within this many seconds of the planned point,
 # so it falls between words instead of in the middle of one
-CUT_SEARCH = 30.0
+CUT_SEARCH = 20.0
 
 Reader = Callable[[float, float], npt.NDArray[np.float32]]
 
@@ -155,8 +158,9 @@ def _run(read: Reader, windows: list[tuple[float, float]], model_size: str, devi
     total = windows[-1][1] if windows else 0.0
     for start, end in windows:
         audio = read(start, end - start)
-        segments, _ = model.transcribe(audio, word_timestamps=True, vad_filter=True, language=language)
+        segments, info = model.transcribe(audio, word_timestamps=True, vad_filter=True, language=language)
         del audio  # whisper keeps its own features, the samples aren't needed while it runs
+        before = len(words)
         # segments is a lazy generator, the actual GPU work happens while iterating
         for seg in segments:
             for w in seg.words or []:
@@ -165,6 +169,11 @@ def _run(read: Reader, windows: list[tuple[float, float]], model_size: str, devi
                     words.append(Word(start + float(w.start), start + float(w.end), text))
             if on_progress and total > 0:
                 on_progress((start + float(seg.end)) / total)
+        if language is None and len(words) > before and len(windows) > 1:
+            # whisper detects the language per call. Keep the one from the first window with speech
+            # for the rest: a window of music or a few shouted words is where it guesses wrong.
+            language = info.language
+            log(f"language: {language} (detected at {start:.0f}s, used for the rest)")
         # a window with no speech yields no segments, so say it's done here
         if on_progress and total > 0:
             on_progress(end / total)
