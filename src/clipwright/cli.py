@@ -119,7 +119,14 @@ RUN_ERRORS = (RuntimeError, OSError, ValueError, subprocess.CalledProcessError)
 def describe(e: BaseException) -> str:
     """The message of a failed run, for `error: ...`. Multi-line messages (render()'s ffmpeg tail)
     are kept whole. A failed subprocess gets the end of its stderr when it was captured."""
-    text = str(e).strip() or type(e).__name__
+    if isinstance(e, subprocess.CalledProcessError):
+        # Python's own message is the whole argv repr, full tool path first. The tool's name and
+        # its stderr say more; the command is one CLIPWRIGHT_DEBUG=1 away
+        cmd = e.cmd if isinstance(e.cmd, (list, tuple)) else str(e.cmd).split()
+        tool = Path(str(cmd[0])).stem if cmd else "a command"
+        text = f"{tool} failed (exit {e.returncode})"
+    else:
+        text = str(e).strip() or type(e).__name__
     if isinstance(e, subprocess.CalledProcessError) and e.stderr:
         err = e.stderr if isinstance(e.stderr, str) else e.stderr.decode(errors="replace")
         tail = "\n".join(err.strip().splitlines()[-5:])

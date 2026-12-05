@@ -142,9 +142,12 @@ def test_describe_keeps_multi_line_messages_and_subprocess_stderr():
     tail = "ffmpeg failed for a.mp4:\nline 1\nline 2"
     assert describe(RuntimeError(tail)) == tail
     assert describe(OSError()) == "OSError"
-    e = subprocess.CalledProcessError(1, ["ffprobe", "x.mp4"], stderr="a\nb\nx.mp4: Invalid data found\n")
-    assert describe(e).endswith("a\nb\nx.mp4: Invalid data found")
-    assert describe(subprocess.CalledProcessError(1, ["ffprobe"], stderr=b"bad\n")).endswith("\nbad")
+    e = subprocess.CalledProcessError(1, [r"C:\tools\ffmpeg\bin\ffprobe.EXE", "-v", "error", "x.mp4"],
+                                      stderr="a\nb\nx.mp4: Invalid data found\n")
+    assert describe(e) == "ffprobe failed (exit 1)\na\nb\nx.mp4: Invalid data found"
+    assert describe(subprocess.CalledProcessError(2, ["ffprobe"], stderr=b"bad\n")) == "ffprobe failed (exit 2)\nbad"
+    assert describe(subprocess.CalledProcessError(1, "ffmpeg -i x.mp4")) == "ffmpeg failed (exit 1)"
+    assert describe(subprocess.CalledProcessError(1, [])) == "a command failed (exit 1)"
 
 
 @pytest.mark.ffmpeg
