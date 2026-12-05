@@ -45,7 +45,7 @@ def noise_floor(sound: npt.NDArray[np.float64]) -> float | None:
     return float(p10) if p10 - p2 <= STEADY_DB else None
 
 
-def dead_air_threshold(db: npt.NDArray[np.float64]) -> float:
+def dead_air_threshold(db: npt.NDArray[np.float64], *, min_silence: float = MIN_SILENCE) -> float:
     """Level below which a stretch counts as dead air, relative to this clip's own speech level.
 
     An absolute -40 dB misses pauses over room noise or quiet music, and the 10th percentile
@@ -57,6 +57,8 @@ def dead_air_threshold(db: npt.NDArray[np.float64]) -> float:
     threshold would sit under it (or barely over it) the threshold goes between the two instead.
     That only happens when the speech stands at least MIN_SPLIT_DB over the floor, so a clip of
     steady music with small dips still has no dead air.
+    A pause can occupy less than 10% of the clip. When the percentiles disagree, also
+    look for a contiguous pause-length stretch near the quietest non-silent windows.
     Without a steady floor (clean speech, pauses of digital silence) it's the fixed rule.
 
     The speech level only looks at windows clearly over the floor (and never at the
@@ -70,7 +72,12 @@ def dead_air_threshold(db: npt.NDArray[np.float64]) -> float:
         return clamp
     floor = noise_floor(sound)
     if floor is None:
-        return max(clamp, float(np.percentile(sound, 90)) - RANGE_DB)
+        quiet = float(np.percentile(sound, 2))
+        # Keep the original timeline: muted or far quieter windows must interrupt the stretch.
+        near_quiet = np.where((db > clamp) & (db >= quiet - STEADY_DB), db, np.inf)
+        if not audio.silences(near_quiet, HOP, quiet + STEADY_DB, min_len=min_silence):
+            return max(clamp, float(np.percentile(sound, 90)) - RANGE_DB)
+        floor = quiet
     loud = sound[sound >= floor + SPEECH_OVER_FLOOR]
     speech = float(np.percentile(loud if len(loud) else sound, 90))
     fixed = speech - RANGE_DB
@@ -83,7 +90,7 @@ def dead_air(samples: npt.NDArray[np.float32], sample_rate: int = audio.SAMPLE_R
              min_silence: float = MIN_SILENCE) -> Ranges:
     """Pauses of min_silence+ seconds in a clip's audio, as clip-relative (start, end)."""
     db = audio.loudness_curve(samples, sample_rate, hop=HOP)
-    return audio.silences(db, HOP, dead_air_threshold(db), min_len=min_silence)
+    return audio.silences(db, HOP, dead_air_threshold(db, min_silence=min_silence), min_len=min_silence)
 
 
 def keep_ranges(length: float, pauses: Sequence[tuple[float, float]], pad: float = PAD,
