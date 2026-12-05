@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -98,8 +99,44 @@ def _offline() -> bool:
     return bool(constants.HF_HUB_OFFLINE)
 
 
-def _run(audio: npt.NDArray[np.float32], model_size: str, device: str, language: str | None,
-         on_progress: Fraction | None = None, log: Callable[[str], None] = print) -> list[Word]:
+# Long audio goes to whisper in windows of about this many seconds, so only one window's
+# samples (10 min = 38 MB of float32) and whisper's features for it are in memory at a time.
+WINDOW_SECONDS = 600.0
+# each cut is moved to the quietest hop within this many seconds of the planned point,
+# so it falls between words instead of in the middle of one
+CUT_SEARCH = 30.0
+
+Reader = Callable[[float, float], npt.NDArray[np.float32]]
+
+
+def plan_windows(db: npt.NDArray[np.float64], hop: float, duration: float,
+                 length: float = WINDOW_SECONDS, search: float = CUT_SEARCH) -> list[tuple[float, float]]:
+    """Splits [0, duration] into back-to-back (start, end) windows of about `length` seconds.
+
+    db is the loudness curve (one value per `hop`). Each cut goes to the middle of the quietest
+    hop within `search` seconds of where it would fall (on a tie, the one closest to that). A last
+    piece shorter than `search` is merged into the window before it, so there's never a tiny
+    window at the end."""
+    if duration <= 0:
+        return []
+    windows: list[tuple[float, float]] = []
+    start = 0.0
+    while duration - start > length + search:
+        target = start + length
+        lo = max(int((target - search) / hop), int(start / hop) + 1)
+        hi = min(int((target + search) / hop) + 1, len(db))
+        if hi > lo:
+            quietest = lo + np.flatnonzero(db[lo:hi] == np.min(db[lo:hi]))
+            cut = (int(quietest[np.argmin(np.abs((quietest + 0.5) * hop - target))]) + 0.5) * hop
+        else:  # the curve is shorter than the probed duration, cut on the plan
+            cut = target
+        windows.append((start, cut))
+        start = cut
+    windows.append((start, duration))
+    return windows
+
+
+def _load(model_size: str, device: str, log: Callable[[str], None]) -> object:
     from faster_whisper import WhisperModel
 
     log(f"loading whisper {model_size} on {'the GPU' if device == 'cuda' else 'the CPU'}")
@@ -107,17 +144,27 @@ def _run(audio: npt.NDArray[np.float32], model_size: str, device: str, language:
     t = time.perf_counter()  # after a first-run download, so this is only the load
     model = WhisperModel(path, device=device, compute_type="float16" if device == "cuda" else "int8")
     log(f"whisper ready in {time.perf_counter() - t:.1f}s")
-    segments, _ = model.transcribe(audio, word_timestamps=True, vad_filter=True, language=language)
+    return model
+
+
+def _run(read: Reader, windows: list[tuple[float, float]], model_size: str, device: str,
+         language: str | None, on_progress: Fraction | None = None,
+         log: Callable[[str], None] = print) -> list[Word]:
+    model: Any = _load(model_size, device, log)
     words: list[Word] = []
-    duration = len(audio) / SAMPLE_RATE
-    # segments is a lazy generator, the actual GPU work happens while iterating
-    for seg in segments:
-        for w in seg.words or []:
-            text = w.word.strip()
-            if text:
-                words.append(Word(float(w.start), float(w.end), text))
-        if on_progress and duration > 0:
-            on_progress(float(seg.end) / duration)
+    total = windows[-1][1] if windows else 0.0
+    for start, end in windows:
+        audio = read(start, end - start)
+        segments, _ = model.transcribe(audio, word_timestamps=True, vad_filter=True, language=language)
+        del audio  # whisper keeps its own features, the samples aren't needed while it runs
+        # segments is a lazy generator, the actual GPU work happens while iterating
+        for seg in segments:
+            for w in seg.words or []:
+                text = w.word.strip()
+                if text:
+                    words.append(Word(start + float(w.start), start + float(w.end), text))
+            if on_progress and total > 0:
+                on_progress((start + float(seg.end)) / total)
     return words
 
 
@@ -146,7 +193,7 @@ def transcribe(
     log: Callable[[str], None] = print,
     on_progress: Fraction | None = None,
 ) -> list[Word]:
-    """audio: 16 kHz mono float32, the same buffer the loudness analysis already decoded.
+    """audio: 16 kHz mono float32, all of it in one call to whisper.
 
     Passing samples instead of a path skips faster-whisper's own PyAV decoding (a second full
     decode, and it breaks with some PyAV versions).
@@ -156,17 +203,40 @@ def transcribe(
 
     on_progress gets the fraction of the audio transcribed so far, after each whisper segment.
     """
+    return transcribe_windows(lambda _start, _duration: audio, [(0.0, len(audio) / SAMPLE_RATE)],
+                              model_size, device, language, log, on_progress)
+
+
+def transcribe_windows(
+    read: Reader,
+    windows: list[tuple[float, float]],
+    model_size: str = "small",
+    device: str = "auto",
+    language: str | None = None,
+    log: Callable[[str], None] = print,
+    on_progress: Fraction | None = None,
+) -> list[Word]:
+    """Transcribes back-to-back windows (from plan_windows) one at a time with one loaded model.
+
+    read(start, duration) returns that stretch as 16 kHz mono float32; it's called once per
+    window, right before whisper needs it, so only one window is in memory. Word times are on
+    the whole video's timeline. Whisper doesn't carry context across a cut, which is why the
+    cuts should be at quiet points.
+
+    Same device fallback as transcribe(): a CUDA failure starts all windows over on the CPU."""
     progress = monotonic(on_progress)
+    if not windows:
+        return []
     if device == "cpu":
-        return _run(audio, model_size, "cpu", language, progress, log)
+        return _run(read, windows, model_size, "cpu", language, progress, log)
     _add_cuda_dll_dirs()
     try:
-        return _run(audio, model_size, "cuda", language, progress, log)
+        return _run(read, windows, model_size, "cuda", language, progress, log)
     except (RuntimeError, ValueError, OSError) as err:
         if device == "cuda" or not _is_cuda_error(err):
             raise
         log(f"GPU transcription unavailable ({err}), using CPU. `pip install clipwright[gpu]` fixes this.")
-        return _run(audio, model_size, "cpu", language, progress, log)
+        return _run(read, windows, model_size, "cpu", language, progress, log)
 
 
 def save_words(words: list[Word], path: Path) -> None:
