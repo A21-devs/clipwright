@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import __version__, copywriting, download, keywords, progressbar, speaker
 from .captions import STYLES
@@ -106,6 +107,33 @@ def _error(msg: str, bar: progressbar.Bar | None) -> None:
     if bar is not None:
         bar.finish()
     print(f"error: {msg}", file=sys.stderr)
+
+
+# set to show the full traceback of a failed run instead of the one-line error, for bug reports
+DEBUG_ENV = "CLIPWRIGHT_DEBUG"
+# what a run raises for things the user can act on (an offline model, a failed encode, a bad file),
+# as opposed to bugs. batch_main handles the same ones per video
+RUN_ERRORS = (RuntimeError, OSError, ValueError, subprocess.CalledProcessError)
+
+
+def describe(e: BaseException) -> str:
+    """The message of a failed run, for `error: ...`. Multi-line messages (render()'s ffmpeg tail)
+    are kept whole. A failed subprocess gets the end of its stderr when it was captured."""
+    if isinstance(e, subprocess.CalledProcessError):
+        # Python's own message is the whole argv repr, full tool path first. The tool's name and
+        # its stderr say more; the command is one CLIPWRIGHT_DEBUG=1 away
+        cmd = e.cmd if isinstance(e.cmd, (list, tuple)) else str(e.cmd).split()
+        # either separator: Path on Linux keeps a backslash as part of the name
+        tool = PurePosixPath(str(cmd[0]).replace("\\", "/")).stem if cmd else "a command"
+        text = f"{tool} failed (exit {e.returncode})"
+    else:
+        text = str(e).strip() or type(e).__name__
+    if isinstance(e, subprocess.CalledProcessError) and e.stderr:
+        err = e.stderr if isinstance(e.stderr, str) else e.stderr.decode(errors="replace")
+        tail = "\n".join(err.strip().splitlines()[-5:])
+        if tail:
+            text += "\n" + tail
+    return text
 
 
 def check_job_args(args: argparse.Namespace) -> str | None:
@@ -280,6 +308,12 @@ def main(argv: list[str] | None = None) -> int:
     except ToolMissing as e:
         _error(str(e), bar)
         return 3
+    except RUN_ERRORS as e:
+        if os.environ.get(DEBUG_ENV):
+            raise
+        _error(describe(e), bar)
+        print(f"(set {DEBUG_ENV}=1 for the full traceback)", file=sys.stderr)
+        return 1
     finally:
         if bar is not None:
             bar.finish()  # a traceback shouldn't land after half a bar either

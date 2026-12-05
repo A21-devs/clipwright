@@ -175,6 +175,8 @@ Give it a folder instead of a file and it clips every video directly inside it, 
 
 In a terminal there's also a one-line progress bar on stderr with an estimate of the time left in the current step (scene detection, whisper, the encode). It's only drawn when stderr is a terminal, so logs, pipes and agents never see it; `--no-progress` turns it off.
 
+When a run fails it prints `error: ...` and exits with 1 (3 when ffmpeg isn't installed, 2 for bad options, 4 for a failed download). For a bug report, run it again with `CLIPWRIGHT_DEBUG=1` set to get the full Python traceback instead.
+
 ## Watch a recordings folder
 
 ```
