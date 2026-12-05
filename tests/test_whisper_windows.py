@@ -133,6 +133,29 @@ def test_each_window_is_read_when_needed_and_words_are_on_the_video_timeline(mon
     assert seen == pytest.approx([590 / 1500, 1200 / 1500, 1.0])
 
 
+def test_progress_moves_past_a_window_without_speech(monkeypatch: pytest.MonkeyPatch):
+    fake = install(monkeypatch)
+    seen: list[float] = []
+    real_load = transcribe._load
+
+    def load(size: str, device: str, log: object) -> object:
+        model = real_load(size, device, log)  # type: ignore[arg-type]
+        answer = model.transcribe  # type: ignore[attr-defined]
+
+        def transcribe_(audio: np.ndarray, **kw: object):
+            if len(fake.calls) == 1:  # the second window is all music, no segments
+                fake.calls.append(("quiet", len(audio)))
+                return iter(()), None
+            return answer(audio, **kw)
+
+        model.transcribe = transcribe_  # type: ignore[attr-defined]
+        return model
+
+    monkeypatch.setattr(transcribe, "_load", load)
+    transcribe.transcribe_windows(reader([]), WINDOWS, device="cpu", log=lambda _m: None, on_progress=seen.append)
+    assert seen == pytest.approx([590 / 1500, 1200 / 1500, 1.0])
+
+
 def test_cuda_failure_starts_every_window_over_on_the_cpu(monkeypatch: pytest.MonkeyPatch):
     fake = install(monkeypatch)
     fake.fail_on_cuda = True
