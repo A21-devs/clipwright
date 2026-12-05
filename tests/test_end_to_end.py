@@ -111,15 +111,18 @@ def three_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         m = json.loads(manifest.read_text(encoding="utf-8"))
         return [(c["start"], c["end"], c["score"], c["reasons"]) for c in m["clips"]]
 
-    out: dict[str, Any] = {"logs": {}, "picks": {}, "calls": {}}
+    out: dict[str, Any] = {"logs": {}, "picks": {}, "calls": {}, "fresh": {}, "src": src}
     calls = {"read_loudness": 0, "scan": 0}
 
     def counted(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
-        # only reads of the source count: the cover picker reads each rendered clip's loudness too
+        # only reads of the source count: the cover picker reads each rendered clip's loudness too.
+        # The first result is kept to compare with what the cache gives back
         def wrapper(path: Path, *args: Any, **kwargs: Any) -> Any:
+            result = real(path, *args, **kwargs)
             if Path(path) == src:
                 calls[name] += 1
-            return real(path, *args, **kwargs)
+                out["fresh"].setdefault(name, result)
+            return result
         return wrapper
 
     with pytest.MonkeyPatch.context() as mp:
@@ -145,13 +148,32 @@ def test_second_run_reads_the_analysis_cache(three_runs: dict[str, Any]):
     assert len(three_runs["picks"]["second"]) == 2
 
 
+def test_cache_gives_back_what_the_fresh_analysis_found(three_runs: dict[str, Any]):
+    # catches the saved data or its keys drifting from what read_loudness and scan return, which
+    # the picks comparison below can't while #152 has it xfailed
+    from clipwright import audio, scenes
+    from clipwright.cache import AnalysisCache
+
+    store = AnalysisCache(three_runs["src"])
+    db, _pcm = three_runs["fresh"]["read_loudness"]
+    cuts, moved = three_runs["fresh"]["scan"]
+    saved = store.get_audio(Job.hop)
+    assert saved is not None
+    # loudness and motion are saved rounded to 2 decimals (#152)
+    assert saved[0] == pytest.approx(list(db), abs=0.005)
+    assert saved[1] is (float(max(db)) <= audio.SILENCE_DB + 1.0)
+    assert store.get_cuts(scenes.THRESHOLD, scenes.FPS) == cuts
+    assert store.get_motion(scenes.FPS) == pytest.approx(list(moved.energy), abs=0.005)
+
+
 def test_no_cache_run_analyses_again_and_agrees(three_runs: dict[str, Any]):
     assert three_runs["calls"]["third"] == {"read_loudness": 1, "scan": 1}
     assert "reading audio" in three_runs["logs"]["third"]
     assert three_runs["picks"]["third"] == three_runs["picks"]["first"]
 
 
-@pytest.mark.xfail(strict=True, reason="the cache rounds loudness to 2 decimals (#152): the cached run "
-                                       "picked 40-55s where the fresh one picked 42-58.75s")
+# on Windows with ffmpeg 9 the cached run picked 40-55s where the fresh one picked 42-58.75s
+@pytest.mark.xfail(strict=True, reason="the cache rounds loudness and motion to 2 decimals, which changes "
+                                       "the picks (#152)")
 def test_cached_run_picks_the_same_clips(three_runs: dict[str, Any]):
     assert three_runs["picks"]["second"] == three_runs["picks"]["first"]
