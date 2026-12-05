@@ -987,3 +987,23 @@ def test_parse_job_keywords(video: Path):
     assert parse_job({"video": str(video), "keywords": []}).keywords == []
     # a list item is one phrase, a comma inside it doesn't split it
     assert parse_job({"video": str(video), "keywords": ["no, way", "gg"]}).keywords == ["no way", "gg"]
+
+
+def test_form_keywords_field_matches_parse_job(video: Path):
+    # the form sends the box as `keywords`, a comma separated string. No maxlength: the browser would
+    # cut a long paste mid-word without a word, the server's 400 says what's wrong
+    import re
+
+    from clipwright.server import MAX_KEYWORDS_TEXT
+    html = (Path(__file__).parents[1] / "src" / "clipwright" / "web" / "index.html").read_text(encoding="utf-8")
+    field = re.search(r'<input type="text" name="keywords"[^>]*>', html)
+    assert field, "no keywords input on the form"
+    assert "maxlength" not in field.group(0)
+    assert re.search(r"keywords: \(f\.get\(\"keywords\"\)", html), "the submit handler doesn't send keywords"
+    # what the box holds when it's filled in, and when it's empty (sent as null)
+    placeholder = re.search(r'placeholder="([^"]*)"', field.group(0))
+    assert placeholder
+    assert parse_job({"video": str(video), "keywords": placeholder.group(1)}).keywords == ["clutch", "no way"]
+    assert parse_job({"video": str(video), "keywords": None}).keywords == []
+    with pytest.raises(BadRequest, match=f"at most {MAX_KEYWORDS_TEXT}"):
+        parse_job({"video": str(video), "keywords": "golden sword, " * 40})
