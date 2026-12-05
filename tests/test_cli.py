@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -90,3 +91,82 @@ def test_keywords_short_prefix_is_an_error(tmp_path: Path, capsys):
     assert main([str(video), "--keywords", "win*, t*"]) == 2
     err = capsys.readouterr().err
     assert '--keywords: "t*" would match too many words' in err and "Traceback" not in err
+
+
+OFFLINE = ("whisper small isn't downloaded yet and HF_HUB_OFFLINE is set, so it can't be fetched. "
+           "Run once without HF_HUB_OFFLINE to download it.")
+
+
+def test_a_failed_run_prints_an_error_line_not_a_traceback(tmp_path: Path, capsys, monkeypatch):
+    import clipwright.cli as cli
+
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"not really a video")
+
+    def offline(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise RuntimeError(OFFLINE)
+
+    monkeypatch.delenv(cli.DEBUG_ENV, raising=False)
+    monkeypatch.setattr(cli, "run", offline)
+    assert main([str(video), "--no-progress"]) == 1
+    err = capsys.readouterr().err
+    assert f"error: {OFFLINE}" in err and "Traceback" not in err
+    assert cli.DEBUG_ENV in err  # says how to get the traceback
+
+    # with the debug switch the real exception comes out, for a bug report
+    monkeypatch.setenv(cli.DEBUG_ENV, "1")
+    with pytest.raises(RuntimeError, match="HF_HUB_OFFLINE"):
+        main([str(video), "--no-progress"])
+
+
+def test_a_bug_is_not_turned_into_an_error_line(tmp_path: Path, monkeypatch):
+    import clipwright.cli as cli
+
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"not really a video")
+
+    def bug(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise KeyError("clips")
+
+    monkeypatch.delenv(cli.DEBUG_ENV, raising=False)
+    monkeypatch.setattr(cli, "run", bug)
+    with pytest.raises(KeyError):
+        main([str(video), "--no-progress"])
+
+
+def test_describe_keeps_multi_line_messages_and_subprocess_stderr():
+    import subprocess
+
+    from clipwright.cli import describe
+
+    tail = "ffmpeg failed for a.mp4:\nline 1\nline 2"
+    assert describe(RuntimeError(tail)) == tail
+    assert describe(OSError()) == "OSError"
+    e = subprocess.CalledProcessError(1, ["ffprobe", "x.mp4"], stderr="a\nb\nx.mp4: Invalid data found\n")
+    assert describe(e).endswith("a\nb\nx.mp4: Invalid data found")
+    assert describe(subprocess.CalledProcessError(1, ["ffprobe"], stderr=b"bad\n")).endswith("\nbad")
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_failed_encode_shows_the_ffmpeg_tail(tmp_path: Path, capsys, monkeypatch):
+    from conftest import make_video
+
+    import clipwright.cli as cli
+    from clipwright import render
+
+    video = tmp_path / "v.mp4"
+    make_video(video, duration=30)
+    real = render.build_command
+
+    def broken(*args, **kwargs):  # type: ignore[no-untyped-def]
+        cmd = real(*args, **kwargs)
+        return [*cmd[:-1], "-c:v", "no_such_encoder", cmd[-1]]
+
+    monkeypatch.delenv(cli.DEBUG_ENV, raising=False)
+    monkeypatch.setattr(render, "build_command", broken)
+    assert main([str(video), "-n", "1", "--min", "10", "--max", "12", "--no-captions", "--no-progress",
+                 "-o", str(tmp_path / "out")]) == 1
+    err = capsys.readouterr().err
+    assert "error: ffmpeg failed for v_clip01" in err and "no_such_encoder" in err
+    assert "Traceback" not in err
