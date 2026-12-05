@@ -38,7 +38,17 @@ from urllib.parse import unquote
 
 from . import copywriting, download, keywords
 from .captions import STYLES
-from .pipeline import Job, check_layout, editing, mark_clip, rerender_clip, run, write_clip_copy
+from .pipeline import (
+    CopyDraft,
+    Job,
+    check_layout,
+    draft_clip_copy,
+    editing,
+    mark_clip,
+    rerender_clip,
+    run,
+    save_clip_copy,
+)
 from .platforms import aspect_for, lengths
 from .render import ASPECTS, RenderOptions
 from .segment import Options
@@ -551,9 +561,12 @@ class Handler(BaseHTTPRequestHandler):
                 model = None
             if model is not None and (not isinstance(model, str) or not COPY_MODEL_NAME.fullmatch(model)):
                 raise _HttpError(HTTPStatus.BAD_REQUEST, "copy_model must be a model name like llama3.2 or qwen2.5:7b")
-            # null means "whatever the run used"
-            action = partial(write_clip_copy, manifest, int(number), backend, model, log=st.add_log)
-            wait = 0.0
+            # null means "whatever the run used". The backend can take a minute or two, so it's
+            # asked without the edit lock: Keep/Drop and trims of other clips go ahead meanwhile,
+            # and saving checks the clip's range didn't change in between.
+            draft = self._draft_copy(st, manifest, int(number), backend, model)
+            action = partial(save_clip_copy, manifest, draft, log=st.add_log)
+            wait = KEEP_WAIT  # saving takes milliseconds, like a keep
         elif layout is not None:
             # a new layout on its own keeps the clip's range, read under the edit lock so a trim that
             # just finished isn't undone
@@ -586,6 +599,20 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             st.lock.release()
         self._send_json(HTTPStatus.OK, st.to_json())
+
+    @staticmethod
+    def _draft_copy(st: JobState, manifest: Path, n: int, backend: str | None,
+                    model: str | None) -> CopyDraft:
+        try:
+            return draft_clip_copy(manifest, n, backend, model, log=st.add_log)
+        except ValueError as e:
+            raise _HttpError(HTTPStatus.BAD_REQUEST, str(e)) from None
+        except copywriting.CopyError as e:  # the AI backend failed or isn't there, not our fault or the page's
+            st.add_log(f"no title: {e}")
+            raise _HttpError(HTTPStatus.BAD_GATEWAY, str(e)) from None
+        except Exception as e:  # noqa: BLE001 - an unreadable manifest and the like
+            st.add_log(f"edit failed: {e}")
+            raise _HttpError(HTTPStatus.INTERNAL_SERVER_ERROR, str(e)) from None
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         self._dispatch("GET")
