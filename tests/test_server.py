@@ -154,6 +154,8 @@ def test_parse_job_platform(video: Path):
     ({"keywords": [" ", "!"]}, "no words"),
     ({"keywords": ",".join(f"w{i}" for i in range(21))}, "at most 20"),
     ({"keywords": "clutch", "captions": False}, "need captions"),
+    ({"keywords": "clutch, t*"}, "at least 3 letters"),
+    ({"keywords": ["no way", "i*"]}, "at least 3 letters"),
     ({"model": "../../evil"}, "model"),
     ({"out": 5}, "out"),
     ({"platform": "myspace"}, "unknown platform"),

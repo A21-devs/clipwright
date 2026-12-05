@@ -7,7 +7,8 @@ round), because both sides are broken into the same tokens.
 
 A keyword word ending in `*` matches any transcript word starting with it, so "win*" finds "wins"
 and "winning" (and "window": it's a plain prefix, no stemming). It's opt-in per word and works
-inside a phrase ("no way*"). A `*` on its own, or in the middle of a word, is just a separator.
+inside a phrase ("no way*"), and needs at least MIN_PREFIX characters before it. A `*` on its
+own, or in the middle of a word, is just a separator.
 """
 
 from __future__ import annotations
@@ -24,6 +25,9 @@ _SPLIT = re.compile(r"[^\w']+|_")
 # more of the word, so "wi*n" is two words like it was before `*` meant anything)
 _KEY_WORD = re.compile(r"((?:[^\W_]|')+)(\*(?![\w']))?")
 PREFIX = "*"
+# shorter prefixes hit so often (t* was 96 of 502 words on a test transcript) that every window
+# reaches the keyword cap, so the boost can't change the pick and every clip claims it was said
+MIN_PREFIX = 3
 
 
 def _normalise(text: str) -> str:
@@ -36,17 +40,24 @@ def tokens(text: str) -> list[str]:
 
 
 def keyword_tokens(text: str) -> list[str]:
-    """tokens() for a keyword: the same words, but one typed with a trailing `*` keeps it."""
+    """tokens() for a keyword: the same words, but one typed with a trailing `*` keeps it.
+
+    Raises ValueError for a prefix shorter than MIN_PREFIX."""
     out: list[str] = []
     for m in _KEY_WORD.finditer(_normalise(text)):
         word = m.group(1).strip("'")
-        if word:
-            out.append(word + (PREFIX if m.group(2) else ""))
+        if not word:
+            continue
+        if m.group(2) and len(word) < MIN_PREFIX:
+            raise ValueError(f'"{word}{PREFIX}" would match too many words, '
+                             f"put at least {MIN_PREFIX} letters before the {PREFIX}")
+        out.append(word + (PREFIX if m.group(2) else ""))
     return out
 
 
 def parse(text: str) -> list[str]:
-    """Comma separated keywords to normalised phrases, without duplicates or empty entries."""
+    """Comma separated keywords to normalised phrases, without duplicates or empty entries.
+    Raises ValueError for a `*` prefix that's too short, see keyword_tokens."""
     return parse_list(text.split(","))
 
 

@@ -82,3 +82,11 @@ def test_keywords_flag(tmp_path: Path, capsys):
     assert "at least one word" in capsys.readouterr().err
     assert main([str(video), "--keywords", "clutch", "--no-captions"]) == 2
     assert "--no-captions" in capsys.readouterr().err
+
+
+def test_keywords_short_prefix_is_an_error(tmp_path: Path, capsys):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"not really a video")
+    assert main([str(video), "--keywords", "win*, t*"]) == 2
+    err = capsys.readouterr().err
+    assert '--keywords: "t*" would match too many words' in err and "Traceback" not in err

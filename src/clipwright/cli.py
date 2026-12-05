@@ -120,7 +120,10 @@ def check_job_args(args: argparse.Namespace) -> str | None:
     if args.count < 1:
         return "--count must be at least 1"
     if isinstance(args.keywords, str):  # the raw --keywords text, None when it isn't given
-        args.keywords = keywords.parse(args.keywords)
+        try:
+            args.keywords = keywords.parse(args.keywords)
+        except ValueError as e:
+            return f"--keywords: {e}"
         if not args.keywords:
             return '--keywords needs at least one word, like --keywords "clutch,no way"'
     if args.keywords and args.no_captions:
