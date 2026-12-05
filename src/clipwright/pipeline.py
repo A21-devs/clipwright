@@ -106,6 +106,16 @@ def analyze(info: MediaInfo, job: Job, log: Log,
             silent = bool(len(db)) and float(np.max(db)) <= audio.SILENCE_DB + 1.0
             if store:
                 store.put_audio(job.hop, db.tolist(), silent)
+        # an audio track that runs on past the last frame (info.duration is the picture's length):
+        # nothing after it can be a clip, so the curve stops where the video does
+        usable = int(info.duration / job.hop)
+        if len(db) > usable:
+            if (len(db) - usable) * job.hop > 1.0:
+                log(f"the audio runs {(len(db) - usable) * job.hop:.0f}s past the end of the video, "
+                    "leaving that part out")
+            db = db[:usable]
+            if pcm is not None:
+                pcm = pcm[:int(info.duration * audio.SAMPLE_RATE)]
         quiet = audio.silences(db, job.hop)
         sound = not silent
         if silent:
