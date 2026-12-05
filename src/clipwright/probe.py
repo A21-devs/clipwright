@@ -24,7 +24,7 @@ def require(tool: str) -> str:
 @dataclass(frozen=True)
 class MediaInfo:
     path: Path
-    duration: float
+    duration: float  # how long there's a picture: the video stream's length, see _duration
     width: int
     height: int
     fps: float
@@ -58,13 +58,28 @@ def _video_rank(s: dict[str, Any]) -> tuple[int, int]:
     return (0 if is_picture else 1, int(s.get("width", 0)) * int(s.get("height", 0)))
 
 
+def _duration(container: float, video: dict[str, Any]) -> float:
+    """The usable length: the video stream's duration when it ends before the container's.
+
+    format=duration is the longest stream, and OBS stopping the video encoder first or a trimmed
+    export leaves an audio track that runs on past the last frame (329.4s against 282.8s of video
+    on one Roblox recording). Clips picked from that tail are a black or frozen screen. Streams
+    without a duration (MKV, some fragmented MP4s) use the container's."""
+    try:
+        stream = float(video.get("duration", ""))
+    except (TypeError, ValueError):
+        return container
+    return stream if 0 < stream < container else container
+
+
 def probe(path: Path) -> MediaInfo:
     # absolute from here on: render runs ffmpeg inside the output folder, and the manifest keeps
     # this path for re-renders started later from another working directory
     path = path.resolve()
     out = subprocess.run(
         [require("ffprobe"), "-v", "error", "-show_entries",
-         "format=duration:stream=index,codec_type,codec_name,width,height,avg_frame_rate,nb_frames,disposition",
+         "format=duration:stream=index,codec_type,codec_name,width,height,avg_frame_rate,nb_frames,duration,"
+         "disposition",
          "-of", "json", str(path)],
         capture_output=True, text=True, check=True,
     )
@@ -76,7 +91,7 @@ def probe(path: Path) -> MediaInfo:
     v = max(videos, key=_video_rank)
     return MediaInfo(
         path=path,
-        duration=float(data["format"]["duration"]),
+        duration=_duration(float(data["format"]["duration"]), v),
         width=int(v["width"]),
         height=int(v["height"]),
         fps=_fps(v.get("avg_frame_rate", "30/1")),
