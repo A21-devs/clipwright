@@ -80,7 +80,7 @@ Every window between `--min` and `--max` seconds gets a score. Start and end poi
 clipwright stream.mp4 -n 6 --keywords "clutch,no way,let's go"
 ```
 
-Each time one of them is said inside a window it scores higher (up to three times per clip), and the reason shows `said "clutch"`. Matching is on whole words and ignores case and punctuation, so `no way` matches "No, way!" but `win` doesn't match "wins". Two mentions beat a loud moment where nothing is said, one mention only beats quieter ones. A word in a clip's last second doesn't count, since the clip would end right on it. It needs a transcript (Whisper or subtitles), so it can't be combined with `--no-captions`. The log shows how often each one was found.
+Each time one of them is said inside a window it scores higher (up to three times per clip), and the reason shows `said "clutch"`. Matching is on whole words and ignores case and punctuation, so `no way` matches "No, way!" but `win` doesn't match "wins". End a word with `*` to match anything that starts with it: `win*` finds "wins" and "winning" (and "window", it's only a prefix), and it works inside a phrase too (`no way*`). Two mentions beat a loud moment where nothing is said, one mention only beats quieter ones. A word in a clip's last second doesn't count, since the clip would end right on it. It needs a transcript (Whisper or subtitles), so it can't be combined with `--no-captions`. The log shows how often each one was found.
 
 ## Platforms
 
