@@ -111,3 +111,54 @@ def test_render_reports_progress_against_the_kept_length(tmp_path: Path):
     assert seen and seen == sorted(seen)
     assert seen[-1] > 0.95
     assert abs(probe(tmp_path / "out.mp4").duration - 6.0) < 0.2
+
+
+@needs_ffmpeg
+def test_render_progress_moves_during_the_loudness_passes(tmp_path: Path):
+    from conftest import make_video
+
+    from clipwright import render as r
+    from clipwright.probe import probe
+
+    src = tmp_path / "src.mp4"
+    make_video(src, duration=60)
+    info = probe(src)
+    passes: list[list[float]] = []
+    real = r.measure
+
+    def counted(*args, **kwargs):  # type: ignore[no-untyped-def]
+        passes.append([])
+        inner = kwargs.get("on_progress")
+        kwargs["on_progress"] = lambda f: (passes[-1].append(f), inner and inner(f))
+        return real(*args, **kwargs)
+
+    seen: list[float] = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(r, "measure", counted)
+        r.render(info, 35.0, 60.0, tmp_path / "out.mp4", r.RenderOptions(encoder="libx264"), workdir=tmp_path,
+                 on_progress=seen.append)
+    assert passes and all(p for p in passes), "a measure pass reported nothing"
+    assert seen == sorted(seen) and seen[-1] > 0.95
+    # the passes fill the first GAIN_SHARE, the encode the rest
+    gain_part = [f for f in seen if f <= r.GAIN_SHARE]
+    assert len(gain_part) >= len(passes) and gain_part[-1] == pytest.approx(r.GAIN_SHARE)
+    assert any(r.GAIN_SHARE < f < 1 for f in seen)
+
+
+def test_fit_gain_slots_end_at_one_when_it_converges_early(monkeypatch):
+    from clipwright import render as r
+    from clipwright.probe import MediaInfo
+
+    results = iter([-20.0, -14.2])  # converges on the first correction
+    def fake(info, start, end, chain=None, on_progress=None):  # type: ignore[no-untyped-def]
+        if on_progress:
+            on_progress(0.5)
+            on_progress(1.0)
+        return next(results)
+
+    monkeypatch.setattr(r, "measure", fake)
+    seen: list[float] = []
+    info = MediaInfo.__new__(MediaInfo)
+    assert r.fit_gain(info, 0.0, 10.0, seen.append) == 6.0
+    # pass 1 is the first fifth, the correction the second, then it jumps to the end
+    assert seen == pytest.approx([0.1, 0.2, 0.3, 0.4, 1.0])

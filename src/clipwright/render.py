@@ -138,31 +138,49 @@ def gain_chain(gain_db: float) -> str:
     return f"volume={gain_db:.2f}dB,alimiter=limit={PEAK_LIMIT}:attack=5:release=50:level=disabled"
 
 
-def measure(info: MediaInfo, start: float, end: float, chain: str | None = None) -> float | None:
+def measure(info: MediaInfo, start: float, end: float, chain: str | None = None,
+            on_progress: ffprogress.Fraction | None = None) -> float | None:
     af = f"{chain + ',' if chain else ''}loudnorm=I={TARGET_LUFS}:print_format=json"
-    proc = subprocess.run(
-        [require("ffmpeg"), "-hide_banner", "-nostats", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}",
-         "-i", str(info.path), "-map", "0:a:0", "-af", af, "-f", "null", "-"],
-        capture_output=True, text=True, errors="replace",
-    )
+    cmd = [require("ffmpeg"), "-hide_banner", "-nostats", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}",
+           "-i", str(info.path), "-map", "0:a:0", "-af", af, "-f", "null", "-"]
+    proc = ffprogress.run(cmd, end - start, on_progress)
     return parse_integrated(proc.stderr) if proc.returncode == 0 else None
 
 
-def fit_gain(info: MediaInfo, start: float, end: float) -> float | None:
+# measure passes after the first one, each through the gain chain
+CORRECTIONS = 4
+# the part of a clip's render progress the loudness passes get. On a 28s speech clip all five
+# passes took 4.7s and the x264 encode 4.5s; when the gain converges sooner the bar jumps ahead
+GAIN_SHARE = 0.4
+
+
+def fit_gain(info: MediaInfo, start: float, end: float,
+             on_progress: ffprogress.Fraction | None = None) -> float | None:
     """Gain that lands the clip on TARGET_LUFS after limiting. The limiter eats some loudness
-    on peaky audio, so measure once more through the chain and correct. Audio-only passes run
-    at ~40x realtime, so this is well under a second per clip."""
-    loud = measure(info, start, end)
+    on peaky audio, so measure once more through the chain and correct.
+
+    Each pass decodes the clip's audio again. On a 28s TTS speech clip from an H.264/AAC MP4 all
+    five passes ran, 0.4-0.95s each (30-70x realtime, it varied between runs), 2.1-4.7s in all; on
+    a 28s range of a Roblox recording the one pass took 2.0s (14x). on_progress gets the fraction
+    of the most passes it can take, so it jumps to 1.0 when the gain converges early."""
+    def slot(i: int) -> ffprogress.Fraction | None:
+        if on_progress is None:
+            return None
+        return lambda f: on_progress((i + f) / (1 + CORRECTIONS))
+
+    loud = measure(info, start, end, on_progress=slot(0))
     if loud is None:
         return None
     gain = TARGET_LUFS - loud
     # the more gain, the more the limiter eats, so a single correction undershoots (-15.5 on
     # test clips). A few cheap iterations converge to within half a dB.
-    for _ in range(4):
-        after = measure(info, start, end, gain_chain(gain))
+    for i in range(CORRECTIONS):
+        after = measure(info, start, end, gain_chain(gain), on_progress=slot(1 + i))
         if after is None or abs(TARGET_LUFS - after) < 0.5:
             break
         gain = max(-MAX_GAIN_DB, min(MAX_GAIN_DB, gain + (TARGET_LUFS - after)))
+    if on_progress is not None:
+        on_progress(1.0)
     return gain
 
 
@@ -317,8 +335,9 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
            cuts: Sequence[float] = ()) -> str | None:
     """Renders [start, end] of the source to `out`. Returns the crop x expression the follow and
     speaker layouts used (None for the others), so a cover can be cut with the same window.
-    on_progress gets the fraction of the clip encoded so far, while ffmpeg runs. `cuts` are the
-    source's scene cut times, the follow and speaker layouts reframe on them."""
+    on_progress gets the fraction of the clip done so far: the loudness passes take the first
+    GAIN_SHARE of it when the audio is normalized, the encode the rest. `cuts` are the source's
+    scene cut times, the follow and speaker layouts reframe on them."""
     # libass paths on Windows need escaping (C\:/...), running in the subtitle's folder
     # with a bare file name avoids that. The name itself also goes into the filter graph,
     # where , ; ' [ ] and : mean something, so anything unusual gets a safe temp name.
@@ -328,7 +347,13 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
         temp_sub = base / f"_clipwright_{out.stem.encode().hex()[:16]}.ass"
         shutil.copyfile(base / subtitle_file, temp_sub)
         subtitle_file = temp_sub.name
-    gain = fit_gain(info, start, end) if info.has_audio and opts.normalize_audio else None
+    def part(lo: float, hi: float) -> ffprogress.Fraction | None:
+        if on_progress is None:
+            return None
+        return lambda f: on_progress(lo + (hi - lo) * f)
+
+    normalize = info.has_audio and opts.normalize_audio
+    gain = fit_gain(info, start, end, part(0.0, GAIN_SHARE)) if normalize else None
     crop_x: str | None = None
     size = frame_size(opts.aspect)
     if opts.layout == "follow":
@@ -338,7 +363,7 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
     cmd = build_command(info, start, end, out.resolve(), opts, subtitle_file, gain, crop_x, keep)
     try:
         length = jumpcut.kept_duration(keep) if keep else end - start
-        proc = ffprogress.run(cmd, length, on_progress, cwd=workdir)
+        proc = ffprogress.run(cmd, length, part(GAIN_SHARE if normalize else 0.0, 1.0), cwd=workdir)
     finally:
         if temp_sub:
             temp_sub.unlink(missing_ok=True)
