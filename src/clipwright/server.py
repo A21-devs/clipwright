@@ -62,6 +62,9 @@ DRAIN_SECONDS = 2.0  # and gives up after this long, a client that never sends i
 LOG_LINES = 200
 CHUNK = 256 * 1024
 KEEP_WAIT = 2.0  # seconds a keep/drop waits for another edit of the same job to finish
+# seconds saving a written title waits for another edit (a re-render takes the length of an ffmpeg run).
+# Giving up after KEEP_WAIT would throw away an answer the backend took a minute to write.
+SAVE_WAIT = 60.0
 MODEL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 # ollama tags (qwen2.5:7b) and OpenAI-style ids (org/model) are wider than whisper names
 COPY_MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
@@ -566,7 +569,7 @@ class Handler(BaseHTTPRequestHandler):
             # and saving checks the clip's range didn't change in between.
             draft = self._draft_copy(st, manifest, int(number), backend, model)
             action = partial(save_clip_copy, manifest, draft, log=st.add_log)
-            wait = KEEP_WAIT  # saving takes milliseconds, like a keep
+            wait = SAVE_WAIT
         elif layout is not None:
             # a new layout on its own keeps the clip's range, read under the edit lock so a trim that
             # just finished isn't undone

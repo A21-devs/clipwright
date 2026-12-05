@@ -227,3 +227,18 @@ def test_a_trim_during_the_title_write_drops_the_title(srv, video: Path, monkeyp
     status, _, body = out[0]
     assert status == 400 and "changed while its title was being written" in json.loads(body)["error"]
     assert "copy" not in json.loads(manifest.read_text())["clips"][0]
+
+
+def test_a_title_waits_out_a_rerender_instead_of_being_thrown_away(srv, video: Path,  # noqa: F811
+                                                                    monkeypatch: pytest.MonkeyPatch):
+    job_id = finished_job(srv, video)
+    asking, go = slow_backend(monkeypatch)
+    t, out = in_background(srv, job_id, 1, {"copy": "ollama"})
+    assert asking.wait(5)
+    manifest = video.parent / "my clip_shorts" / "manifest.json"
+    with pipeline.editing(manifest):  # a re-render of clip 2 (MCP server) is running when the answer comes
+        go.set()
+        time.sleep(server.KEEP_WAIT + 1)
+    t.join(10)
+    assert out[0][0] == 200, out[0]
+    assert json.loads(manifest.read_text())["clips"][0]["copy"]["title"] == "slow title"
