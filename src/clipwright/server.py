@@ -392,8 +392,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         super().setup()
-        # reading the request line and headers times out (handle_one_request then just closes the
-        # connection), the body has its own deadline in _read_body. _send_file lifts it.
+        # each read of the request line and headers times out (handle_one_request then just closes
+        # the connection). That's per read, not in total: the stdlib reads headers a line at a time
+        # with no hook for a deadline. The body has a deadline for all of it in _read_body.
+        # _send_file lifts the timeout.
         self.connection.settimeout(REQUEST_SECONDS)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
