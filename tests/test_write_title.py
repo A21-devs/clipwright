@@ -242,3 +242,26 @@ def test_a_title_waits_out_a_rerender_instead_of_being_thrown_away(srv, video: P
     t.join(10)
     assert out[0][0] == 200, out[0]
     assert json.loads(manifest.read_text())["clips"][0]["copy"]["title"] == "slow title"
+
+
+def test_the_post_text_can_be_downloaded_after_writing_a_title(srv, video: Path,  # noqa: F811
+                                                               monkeypatch: pytest.MonkeyPatch):
+    job_id = finished_job(srv, video)
+    monkeypatch.setattr(server, "draft_clip_copy",
+                        lambda manifest, n, *_a, **_k: draft_for(manifest, n, "Title é"))
+    status, _, body = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", {"copy": "ollama"})
+    assert status == 200, body
+    post = json.loads(body)["manifest"]["clips"][0]["post"]
+    assert post == "my clip_clip01.txt"  # written by the real save_clip_copy
+    status, headers, data = request(srv, "GET", f"/api/jobs/{job_id}/files/{post.replace(' ', '%20')}")
+    assert status == 200 and data == (video.parent / "my clip_shorts" / post).read_bytes()
+    assert data.decode("utf-8").splitlines()[0] == "Title é"
+    assert headers["content-type"].startswith("text/plain")
+
+
+def test_page_links_the_post_text_and_refreshes_it():
+    html = (Path(__file__).parents[1] / "src" / "clipwright" / "web" / "index.html").read_text(encoding="utf-8")
+    assert '["text", clip.post]' in html
+    write = html[html.index("const writeTitle = button("):]
+    write = write[:write.index("titleRow.append(writeTitle)")]
+    assert "clip.post = updated.manifest.clips[n - 1].post;" in write and "showFiles();" in write

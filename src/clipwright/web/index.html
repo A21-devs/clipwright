@@ -393,15 +393,21 @@ function clipCard(job, manifest, clip, n) {
   editRow.append(reset, rerender);
 
   showTimes();
-  // the files to upload: the clip, and its captions as a separate .srt for platforms that take one
+  // the files to upload: the clip, its captions as a separate .srt for platforms that take one, the
+  // cover, and the post text (title, description, hashtags) when there is one
   const files = el("div", "files");
-  for (const [label, name] of [["mp4", clip.file], ["srt", clip.srt], ["cover", clip.thumbnail]]) {
-    if (!name) continue;
-    const a = el("a", null, `download ${label}`);
-    a.href = fileUrl(job.id, name);
-    a.download = name;
-    files.append(a);
-  }
+  const showFiles = () => {
+    files.replaceChildren();
+    for (const [label, name] of [["mp4", clip.file], ["srt", clip.srt], ["cover", clip.thumbnail],
+                                 ["text", clip.post]]) {
+      if (!name) continue;
+      const a = el("a", null, `download ${label}`);
+      a.href = fileUrl(job.id, name);
+      a.download = name;
+      files.append(a);
+    }
+  };
+  showFiles();
   // title, description and hashtags from --copy, selectable so they can be pasted into the upload form
   const post = el("div", "post");
   const showPost = (copy) => {
@@ -425,7 +431,9 @@ function clipCard(job, manifest, clip, n) {
     try {
       const updated = await editClip(job, n, body);
       clip.copy = updated.manifest.clips[n - 1].copy;
+      clip.post = updated.manifest.clips[n - 1].post;
       showPost(clip.copy);
+      showFiles();  // the first title adds the .txt
       // only the text changed, keep the cards (and their videos) as they are
       shownManifest = JSON.stringify(updated.manifest);
     } catch (e) {
