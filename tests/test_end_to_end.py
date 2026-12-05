@@ -2,8 +2,10 @@
 
 import json
 import shutil
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import make_video
@@ -83,3 +85,95 @@ def test_explain_writes_a_report_and_a_plain_rerun_removes_it(tmp_path: Path):
 
     again = json.loads(run(replace(job, explain=False), log=lambda _m: None).read_text())
     assert again["explain"] is None and not (out / "long_explain.html").exists()
+
+
+
+Picks = list[tuple[float, float, float, list[str]]]
+
+
+@pytest.fixture(scope="module")
+def three_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    """The same video run fresh, again with the analysis cache, and with cache=False.
+
+    The cache unit tests fake the decode and the scene scan; this runs the real ones, so it catches
+    what comes back out of the JSON differing from a fresh analysis."""
+    from clipwright import audio, scenes
+
+    tmp = tmp_path_factory.mktemp("cached")
+    src = tmp / "long.mp4"
+    make_video(src)
+
+    def job(out: str, cache: bool = True) -> Job:
+        return Job(source=src, out_dir=tmp / out, clips=Options(count=2, min_len=15, max_len=25),
+                   render=RenderOptions(encoder="libx264"), captions=False, cache=cache)
+
+    def picks(manifest: Path) -> Picks:
+        m = json.loads(manifest.read_text(encoding="utf-8"))
+        return [(c["start"], c["end"], c["score"], c["reasons"]) for c in m["clips"]]
+
+    out: dict[str, Any] = {"logs": {}, "picks": {}, "calls": {}, "fresh": {}, "src": src}
+    calls = {"read_loudness": 0, "scan": 0}
+
+    def counted(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+        # only reads of the source count: the cover picker reads each rendered clip's loudness too.
+        # The first result is kept to compare with what the cache gives back
+        def wrapper(path: Path, *args: Any, **kwargs: Any) -> Any:
+            result = real(path, *args, **kwargs)
+            if Path(path) == src:
+                calls[name] += 1
+                out["fresh"].setdefault(name, result)
+            return result
+        return wrapper
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(audio, "read_loudness", counted("read_loudness", audio.read_loudness))
+        mp.setattr(scenes, "scan", counted("scan", scenes.scan))
+        for name, cache in (("first", True), ("second", True), ("third", False)):
+            log: list[str] = []
+            before = dict(calls)
+            out["picks"][name] = picks(run(job(name, cache), log=log.append))
+            out["logs"][name] = log
+            out["calls"][name] = {k: calls[k] - before[k] for k in calls}
+    return out
+
+
+def test_second_run_reads_the_analysis_cache(three_runs: dict[str, Any]):
+    logs, calls = three_runs["logs"], three_runs["calls"]
+    assert calls["first"] == {"read_loudness": 1, "scan": 1}
+    assert "reading audio" in logs["first"] and "finding scene cuts and motion" in logs["first"]
+    # nothing decoded again for the analysis
+    assert calls["second"] == {"read_loudness": 0, "scan": 0}
+    assert "reading audio (loudness from the analysis cache)" in logs["second"]
+    assert "scene cuts and motion from the analysis cache" in logs["second"]
+    assert len(three_runs["picks"]["second"]) == 2
+
+
+def test_cache_gives_back_what_the_fresh_analysis_found(three_runs: dict[str, Any]):
+    # catches the saved data or its keys drifting from what read_loudness and scan return, which
+    # the picks comparison below can't while #152 has it xfailed
+    from clipwright import audio, scenes
+    from clipwright.cache import AnalysisCache
+
+    store = AnalysisCache(three_runs["src"])
+    db, _pcm = three_runs["fresh"]["read_loudness"]
+    cuts, moved = three_runs["fresh"]["scan"]
+    saved = store.get_audio(Job.hop)
+    assert saved is not None
+    # loudness and motion are saved rounded to 2 decimals (#152)
+    assert saved[0] == pytest.approx(list(db), abs=0.005)
+    assert saved[1] is (float(max(db)) <= audio.SILENCE_DB + 1.0)
+    assert store.get_cuts(scenes.THRESHOLD, scenes.FPS) == cuts
+    assert store.get_motion(scenes.FPS) == pytest.approx(list(moved.energy), abs=0.005)
+
+
+def test_no_cache_run_analyses_again_and_agrees(three_runs: dict[str, Any]):
+    assert three_runs["calls"]["third"] == {"read_loudness": 1, "scan": 1}
+    assert "reading audio" in three_runs["logs"]["third"]
+    assert three_runs["picks"]["third"] == three_runs["picks"]["first"]
+
+
+# on Windows with ffmpeg 9 the cached run picked 40-55s where the fresh one picked 42-58.75s
+@pytest.mark.xfail(strict=True, reason="the cache rounds loudness and motion to 2 decimals, which changes "
+                                       "the picks (#152)")
+def test_cached_run_picks_the_same_clips(three_runs: dict[str, Any]):
+    assert three_runs["picks"]["second"] == three_runs["picks"]["first"]
