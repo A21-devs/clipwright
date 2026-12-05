@@ -1,15 +1,17 @@
 """Writing a clip's title from the review page: pipeline.write_clip_copy and its endpoint."""
 
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_server import finished_job, request, srv, video  # noqa: F401 - fixtures
 
-from clipwright import copywriting, server
+from clipwright import copywriting, pipeline, server
 from clipwright.copywriting import CopyError, PostCopy
-from clipwright.pipeline import write_clip_copy
+from clipwright.pipeline import CopyDraft, save_clip_copy, write_clip_copy
 from clipwright.transcribe import Word, save_words
 
 
@@ -96,20 +98,51 @@ def test_a_failed_backend_keeps_the_old_text(tmp_path: Path, monkeypatch: pytest
     assert json.loads(manifest.read_text())["clips"][0]["copy"]["title"] == "old"
 
 
+def test_a_draft_for_a_range_that_changed_is_dropped(tmp_path: Path, asked):
+    manifest = finished_run(tmp_path, copy="ollama")
+    draft = pipeline.draft_clip_copy(manifest, 1, log=lambda _m: None)
+    data = json.loads(manifest.read_text())
+    data["clips"][0]["end"] = 18.0  # trimmed by the MCP server while the backend was thinking
+    data["clips"][1]["keep"] = True
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="changed while its title was being written"):
+        save_clip_copy(manifest, draft, log=lambda _m: None)
+    saved = json.loads(manifest.read_text())["clips"]
+    assert "copy" not in saved[0] and saved[0]["end"] == 18.0
+    assert not (tmp_path / "src_clip01.txt").exists()
+
+
+def test_saving_a_draft_keeps_edits_made_meanwhile(tmp_path: Path, asked):
+    manifest = finished_run(tmp_path, copy="ollama")
+    before = manifest.read_bytes()
+    draft = pipeline.draft_clip_copy(manifest, 1, log=lambda _m: None)
+    assert manifest.read_bytes() == before  # drafting wrote nothing
+    assert not (tmp_path / "src_clip01.txt").exists()
+    data = json.loads(manifest.read_text())
+    data["clips"][1]["keep"] = False  # Keep/Drop on another clip while the title was written
+    manifest.write_text(json.dumps(data))
+    save_clip_copy(manifest, draft, log=lambda _m: None)
+    saved = json.loads(manifest.read_text())["clips"]
+    assert saved[0]["copy"]["title"] == "A title" and saved[1]["keep"] is False
+
+
+def draft_for(manifest: Path, n: int, title: str = "t") -> CopyDraft:
+    clip = json.loads(manifest.read_text())["clips"][n - 1]
+    return CopyDraft(n, clip["file"], float(clip["start"]), float(clip["end"]),
+                     {"title": title, "description": "d", "hashtags": []})
+
+
 # --- the endpoint ---
 
 def test_endpoint_passes_backend_and_model(srv, video: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
     job_id = finished_job(srv, video)
     calls = []
 
-    def fake(manifest: Path, n: int, backend: str | None, model: str | None, log) -> dict[str, Any]:
+    def fake(manifest: Path, n: int, backend: str | None, model: str | None, log) -> CopyDraft:
         calls.append((n, backend, model))
-        data = json.loads(manifest.read_text())
-        data["clips"][n - 1]["copy"] = {"title": "t", "description": "d", "hashtags": []}
-        manifest.write_text(json.dumps(data))
-        return dict(data["clips"][n - 1])
+        return draft_for(manifest, n)
 
-    monkeypatch.setattr(server, "write_clip_copy", fake)
+    monkeypatch.setattr(server, "draft_clip_copy", fake)
     status, _, body = request(srv, "POST", f"/api/jobs/{job_id}/clips/2", {"copy": "ollama", "copy_model": ""})
     assert status == 200, body
     assert json.loads(body)["manifest"]["clips"][1]["copy"]["title"] == "t"
@@ -134,8 +167,78 @@ def test_backend_failure_is_a_502(srv, video: Path, monkeypatch: pytest.MonkeyPa
     def down(*_args: object, **_kw: object) -> dict[str, Any]:
         raise CopyError("can't reach Ollama at http://127.0.0.1:11434, is it running?", setup=True)
 
-    monkeypatch.setattr(server, "write_clip_copy", down)
+    monkeypatch.setattr(server, "draft_clip_copy", down)
     status, _, data = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", {"copy": "ollama"})
     assert status == 502 and "is it running" in json.loads(data)["error"]
     _, _, st = request(srv, "GET", f"/api/jobs/{job_id}")
     assert json.loads(st)["log"][-1].startswith("no title: can't reach Ollama")
+
+
+def slow_backend(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, threading.Event]:
+    """draft_clip_copy that waits for `go` like a slow AI backend. `asking` is set once it's waiting."""
+    asking, go = threading.Event(), threading.Event()
+
+    def slow(manifest: Path, n: int, *_a: object, **_k: object) -> CopyDraft:
+        draft = draft_for(manifest, n, "slow title")  # the range when the backend was asked
+        asking.set()
+        assert go.wait(5)
+        return draft
+
+    monkeypatch.setattr(server, "draft_clip_copy", slow)
+    return asking, go
+
+
+def in_background(addr: tuple[str, int], job_id: str, n: int,
+                  body: dict[str, Any]) -> tuple[threading.Thread, list[Any]]:
+    out: list[Any] = []
+    t = threading.Thread(target=lambda: out.append(request(addr, "POST", f"/api/jobs/{job_id}/clips/{n}", body)))
+    t.start()
+    return t, out
+
+
+def test_keep_works_while_a_title_is_being_written(srv, video: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
+    job_id = finished_job(srv, video)
+    asking, go = slow_backend(monkeypatch)
+    t, out = in_background(srv, job_id, 1, {"copy": "ollama"})
+    assert asking.wait(5)
+    started = time.perf_counter()
+    status, _, body = request(srv, "POST", f"/api/jobs/{job_id}/clips/2", {"keep": True})
+    assert status == 200, body
+    assert time.perf_counter() - started < 1  # not KEEP_WAIT and a 409
+    go.set()
+    t.join(5)
+    assert out[0][0] == 200
+    clips = json.loads(out[0][2])["manifest"]["clips"]
+    assert clips[0]["copy"]["title"] == "slow title" and clips[1]["keep"] is True
+
+
+def test_a_trim_during_the_title_write_drops_the_title(srv, video: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: F811
+    job_id = finished_job(srv, video)
+    asking, go = slow_backend(monkeypatch)
+    t, out = in_background(srv, job_id, 1, {"copy": "ollama"})
+    assert asking.wait(5)
+    manifest = video.parent / "my clip_shorts" / "manifest.json"
+    with pipeline.editing(manifest):  # the MCP server trims clip 1 meanwhile
+        data = json.loads(manifest.read_text())
+        data["clips"][0]["end"] = 14.0
+        manifest.write_text(json.dumps(data))
+    go.set()
+    t.join(5)
+    status, _, body = out[0]
+    assert status == 400 and "changed while its title was being written" in json.loads(body)["error"]
+    assert "copy" not in json.loads(manifest.read_text())["clips"][0]
+
+
+def test_a_title_waits_out_a_rerender_instead_of_being_thrown_away(srv, video: Path,  # noqa: F811
+                                                                    monkeypatch: pytest.MonkeyPatch):
+    job_id = finished_job(srv, video)
+    asking, go = slow_backend(monkeypatch)
+    t, out = in_background(srv, job_id, 1, {"copy": "ollama"})
+    assert asking.wait(5)
+    manifest = video.parent / "my clip_shorts" / "manifest.json"
+    with pipeline.editing(manifest):  # a re-render of clip 2 (MCP server) is running when the answer comes
+        go.set()
+        time.sleep(server.KEEP_WAIT + 1)
+    t.join(10)
+    assert out[0][0] == 200, out[0]
+    assert json.loads(manifest.read_text())["clips"][0]["copy"]["title"] == "slow title"

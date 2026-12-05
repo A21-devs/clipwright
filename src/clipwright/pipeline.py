@@ -600,14 +600,25 @@ def mark_clip(manifest: Path, n: int, keep: bool | None) -> dict[str, Any]:
     return dict(clips[n - 1])
 
 
-def write_clip_copy(manifest: Path, n: int, backend: str | None = None, model: str | None = None,
-                    log: Log = print) -> dict[str, Any]:
-    """Writes (or rewrites) the title, description and hashtags of clip n from its current range,
-    saves them in manifest.json and <clip>.txt, and returns the clip's entry.
+@dataclass(frozen=True)
+class CopyDraft:
+    """A title written for clip n while it had this file and range, not saved yet."""
+    n: int
+    file: str
+    start: float
+    end: float
+    post: dict[str, Any]
+
+
+def draft_clip_copy(manifest: Path, n: int, backend: str | None = None, model: str | None = None,
+                    log: Log = print) -> CopyDraft:
+    """Asks the backend for the title, description and hashtags of clip n from its current range.
+    Writes nothing, so it needs no edit lock while the backend answers (up to
+    copywriting.TIMEOUT); save_clip_copy() saves the result under the lock.
 
     `backend` and `model` default to what the run used (--copy / --copy-model). Raises ValueError for
     a request that can't work (no backend, no transcript) and copywriting.CopyError when the backend
-    fails. A failure leaves the old text as it was."""
+    fails."""
     data = json.loads(manifest.read_text(encoding="utf-8"))
     clips = data["clips"]
     if not 1 <= n <= len(clips):
@@ -619,9 +630,8 @@ def write_clip_copy(manifest: Path, n: int, backend: str | None = None, model: s
         raise ValueError(f"backend must be one of {', '.join(copywriting.BACKENDS)}")
     if not data.get("words"):
         raise ValueError("titles are written from the transcript, and this run has none (captions were off)")
-    out_dir = manifest.parent
     try:
-        words = transcribe.load_words(out_dir / data["words"])
+        words = transcribe.load_words(manifest.parent / data["words"])
     except (OSError, ValueError, TypeError) as e:
         raise ValueError(f"can't read the transcript ({e})") from None
     entry = clips[n - 1]
@@ -633,8 +643,29 @@ def write_clip_copy(manifest: Path, n: int, backend: str | None = None, model: s
         model = data.get("copy_model")
     log(f"writing a title for {entry['file']} with {backend}")
     post = copywriting.write_copy(inside, backend, data.get("platform"), model or None).to_json()
-    entry["copy"] = post
-    entry["post"] = _write_post(out_dir / f"{Path(entry['file']).stem}.txt", post)
-    log(f"         title: {post['title']}")
+    return CopyDraft(n, str(entry["file"]), start, end, post)
+
+
+def save_clip_copy(manifest: Path, draft: CopyDraft, log: Log = print) -> dict[str, Any]:
+    """Saves a draft in a freshly read manifest.json and <clip>.txt and returns the clip's entry.
+    Hold the edit lock around it. Raises ValueError, and saves nothing, when the clip was trimmed
+    or re-rendered since the draft was written: the title would describe a different range."""
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    clips = data["clips"]
+    if not 1 <= draft.n <= len(clips):
+        raise ValueError(f"clip {draft.n} doesn't exist, this run has {len(clips)}")
+    entry = clips[draft.n - 1]
+    if (entry["file"], float(entry["start"]), float(entry["end"])) != (draft.file, draft.start, draft.end):
+        raise ValueError(f"clip {draft.n} changed while its title was being written, write it again")
+    entry["copy"] = draft.post
+    entry["post"] = _write_post(manifest.parent / f"{Path(draft.file).stem}.txt", draft.post)
+    log(f"         title: {draft.post['title']}")
     _write_manifest(manifest, data)
     return dict(entry)
+
+
+def write_clip_copy(manifest: Path, n: int, backend: str | None = None, model: str | None = None,
+                    log: Log = print) -> dict[str, Any]:
+    """draft_clip_copy() then save_clip_copy(): writes (or rewrites) clip n's title, description and
+    hashtags and returns its entry. A failure leaves the old text as it was."""
+    return save_clip_copy(manifest, draft_clip_copy(manifest, n, backend, model, log), log)
