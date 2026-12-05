@@ -55,6 +55,47 @@ def test_nothing_to_find():
     assert find(said((1.0, "hello")), []) == []
 
 
+def test_star_is_a_prefix_match_and_plain_words_stay_exact():
+    words = said((1.0, "win"), (2.0, "wins"), (3.0, "Winning!"), (4.0, "window"), (5.0, "won"))
+    assert find(words, parse("win")) == [(1.0, "win")]
+    assert find(words, parse("win*")) == [(1.0, "win*"), (2.0, "win*"), (3.0, "win*"), (4.0, "win*")]
+
+
+def test_star_inside_a_phrase():
+    words = said((1.0, "No"), (1.3, "wayyy!"), (3.0, "no"), (3.3, "way"), (5.0, "nope"), (5.3, "way"))
+    assert find(words, parse("no way*")) == [(1.0, "no way*"), (3.0, "no way*")]
+    assert find(words, parse("nop* way")) == [(5.0, "nop* way")]
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("win*", ["win*"]),
+    ("WIN**", ["win*"]),          # more stars are one star
+    ("let's*", ["let's*"]),
+    ("no-scope*", ["no scope*"]),
+    ("wi*n", ["wi n"]),           # a star inside a word splits it, like any other symbol
+    ("*win", ["win"]),            # a leading star means nothing
+    ("*, * , **", []),            # a star on its own isn't "match everything"
+    ("* clutch", ["clutch"]),
+    ("win, win*", ["win", "win*"]),
+])
+def test_parse_keeps_a_trailing_star(text: str, expected: list[str]):
+    assert parse(text) == expected
+
+
+@pytest.mark.parametrize("text", ["t*", "no way, th*", "i* win"])
+def test_short_prefix_is_refused(text: str):
+    with pytest.raises(ValueError, match="at least 3 letters"):
+        parse(text)
+    with pytest.raises(ValueError, match="at least 3 letters"):
+        parse_list([text])
+
+
+def test_transcript_stars_are_not_wildcards():
+    # whisper writes censored words with stars; on the transcript side they're separators as before
+    assert tokens("f***ing") == ["f", "ing"]
+    assert find(said((1.0, "wi*ning")), parse("winning")) == []
+
+
 def flat(seconds: float, hop: float = 0.5) -> np.ndarray:
     return np.zeros(int(seconds / hop))
 

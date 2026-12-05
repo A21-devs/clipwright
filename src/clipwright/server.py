@@ -139,11 +139,15 @@ def _keywords(value: object) -> list[str]:
     if value is None or value == "" or value == []:
         return []
     if isinstance(value, list) and all(isinstance(v, str) for v in value):
-        size, phrases = sum(len(v) for v in value), keywords.parse_list(value)
+        size, items = sum(len(v) for v in value), value
     elif isinstance(value, str):
-        size, phrases = len(value), keywords.parse(value)
+        size, items = len(value), value.split(",")
     else:
         raise BadRequest("keywords must be a comma separated string or a list of strings")
+    try:
+        phrases = keywords.parse_list(items)
+    except ValueError as e:  # a `*` prefix that's too short
+        raise BadRequest(f"keywords: {e}") from None
     if size > MAX_KEYWORDS_TEXT:
         raise BadRequest(f"keywords can be at most {MAX_KEYWORDS_TEXT} characters")
     if not phrases:

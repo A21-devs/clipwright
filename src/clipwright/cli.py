@@ -50,7 +50,8 @@ def add_job_args(p: argparse.ArgumentParser) -> None:
                         "server, see CLIPWRIGHT_OPENAI_URL). Only transcript text is sent")
     p.add_argument("--keywords", metavar="WORDS",
                    help='comma separated words or phrases to look for in the transcript, like "clutch,no way". '
-                        "Moments where they're said score higher. Whole words, case and punctuation don't matter")
+                        "Moments where they're said score higher. Whole words, case and punctuation don't matter, "
+                        "a trailing * matches word forms (win* finds wins, winning)")
     p.add_argument("--copy", choices=copywriting.BACKENDS,
                    help="write a title, description and hashtags for each clip with an AI (same choices as "
                         "--pick). Only the clip's transcript is sent")
@@ -119,7 +120,10 @@ def check_job_args(args: argparse.Namespace) -> str | None:
     if args.count < 1:
         return "--count must be at least 1"
     if isinstance(args.keywords, str):  # the raw --keywords text, None when it isn't given
-        args.keywords = keywords.parse(args.keywords)
+        try:
+            args.keywords = keywords.parse(args.keywords)
+        except ValueError as e:
+            return f"--keywords: {e}"
         if not args.keywords:
             return '--keywords needs at least one word, like --keywords "clutch,no way"'
     if args.keywords and args.no_captions:
