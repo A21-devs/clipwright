@@ -29,6 +29,7 @@
   input, select, button { font: inherit; color: inherit; }
   input[type=text], input[type=number], select {
     background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; width: 100%; }
+  input:disabled { opacity: .5; cursor: not-allowed; }
   button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 7px 12px;
            cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -131,7 +132,7 @@
     </label>
     <!-- matched against the transcript, so it's off with captions (the server would refuse it) -->
     <label class="wide" id="keywords">Favor moments where these are said
-      <input type="text" name="keywords" placeholder="clutch, no way" maxlength="500" autocomplete="off">
+      <input type="text" name="keywords" placeholder="clutch, no way" autocomplete="off">
     </label>
     <label class="check"><input type="checkbox" name="captions" checked> Captions</label>
     <label class="check"><input type="checkbox" name="hook"> Hook title</label>
@@ -563,7 +564,11 @@ document.querySelector('select[name="copy"]').addEventListener("change", (ev) =>
 
 // keywords are looked for in the transcript, which only exists with captions on
 const captionsBox = document.querySelector('input[name="captions"]');
-const syncKeywords = () => { $("new-job").elements.keywords.disabled = !captionsBox.checked; };
+const syncKeywords = () => {
+  const box = $("new-job").elements.keywords;
+  box.disabled = !captionsBox.checked;
+  box.title = box.disabled ? "looked for in the transcript, so it needs Captions on" : "";
+};
 captionsBox.addEventListener("change", syncKeywords);
 syncKeywords();
 
