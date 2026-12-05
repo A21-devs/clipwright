@@ -129,6 +129,10 @@
     <label id="copy-model" hidden>Title model
       <input type="text" name="copy_model" placeholder="llama3.2" autocomplete="off">
     </label>
+    <!-- matched against the transcript, so it's off with captions (the server would refuse it) -->
+    <label class="wide" id="keywords">Favor moments where these are said
+      <input type="text" name="keywords" placeholder="clutch, no way" maxlength="500" autocomplete="off">
+    </label>
     <label class="check"><input type="checkbox" name="captions" checked> Captions</label>
     <label class="check"><input type="checkbox" name="hook"> Hook title</label>
     <label class="check"><input type="checkbox" name="jumpcut"> Cut pauses</label>
@@ -240,7 +244,9 @@ function renderClips(job) {
   box.replaceChildren();
   $("summary").hidden = !m;
   if (!m) return;
-  $("summary-text").textContent = `${m.clips.length} clip${m.clips.length === 1 ? "" : "s"}`;
+  // the keywords the run looked for, so a run with fewer hits than expected says what it was given
+  const used = m.keywords?.length ? `, keywords: ${m.keywords.join(", ")}` : "";
+  $("summary-text").textContent = `${m.clips.length} clip${m.clips.length === 1 ? "" : "s"}${used}`;
   $("out-dir").textContent = job.out_dir;
   // every clip of a run has the run's frame, so the cards take its shape instead of always 9:16
   const [w, h] = clipAspect(m);
@@ -555,6 +561,12 @@ document.querySelector('select[name="copy"]').addEventListener("change", (ev) =>
   $("new-job").elements.copy_model.placeholder = backend === "openai" ? "server default" : "llama3.2";
 });
 
+// keywords are looked for in the transcript, which only exists with captions on
+const captionsBox = document.querySelector('input[name="captions"]');
+const syncKeywords = () => { $("new-job").elements.keywords.disabled = !captionsBox.checked; };
+captionsBox.addEventListener("change", syncKeywords);
+syncKeywords();
+
 $("new-job").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
@@ -573,6 +585,8 @@ $("new-job").addEventListener("submit", async (ev) => {
     hook: f.get("hook") === "on",
     copy: f.get("copy") || null,
     copy_model: $("copy-model").hidden ? null : (f.get("copy_model").trim() || null),
+    // a disabled input isn't in the FormData; an empty box is no keywords, same as null
+    keywords: (f.get("keywords") ?? "").trim() || null,
   };
   const button = ev.target.querySelector("button");
   button.disabled = true;
