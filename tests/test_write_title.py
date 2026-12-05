@@ -273,6 +273,7 @@ def test_page_flags_an_out_of_date_hook():
     note = note[:note.index("showHookNote();")]
     # only for --hook runs, and only when the burned-in hook isn't the current title
     assert "manifest.render?.hook" in note and "clip.hook === clip.copy.title" in note
-    assert "renderWith({ start: clip.start, end: clip.end }" in note
+    # a pending trim or layout goes along, an untouched card renders its current range
+    assert "renderWith(editBody(clip, start, end, layout, saved) ?? { start: clip.start, end: clip.end }" in note
     write = html[html.index("const writeTitle = button("):]
     assert "showHookNote();" in write[:write.index("titleRow.append(writeTitle)")]

@@ -431,7 +431,11 @@ function clipCard(job, manifest, clip, n) {
   const showHookNote = () => {
     hookNote.replaceChildren();
     if (!manifest.render?.hook || !clip.copy || clip.hook === clip.copy.title) return;
-    const again = button("Re-render", () => renderWith({ start: clip.start, end: clip.end }, again));
+    // takes along a trim or layout change that's waiting on this card, same as the main Re-render
+    const again = button("Re-render", async () => {
+      if (end - start < 1) { err.textContent = "a clip has to be at least 1s long"; return; }
+      await renderWith(editBody(clip, start, end, layout, saved) ?? { start: clip.start, end: clip.end }, again);
+    });
     hookNote.append(el("span", null, "the hook in the video is out of date"), again);
   };
   showHookNote();
