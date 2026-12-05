@@ -84,6 +84,9 @@ class Fake:
     loads: list[str] = field(default_factory=list)
     calls: list[tuple[str, int]] = field(default_factory=list)
     fail_on_cuda: bool = False
+    languages: list[str | None] = field(default_factory=list)  # what each call was asked for
+    detects: list[str] = field(default_factory=list)  # what each call detects, "en" when empty
+    silent: set[int] = field(default_factory=set)  # calls (by number) that hear no speech
 
 
 def install(monkeypatch: pytest.MonkeyPatch) -> Fake:
@@ -105,16 +108,20 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Fake:
             self.device = device
             fake.loads.append(device)
 
-        def transcribe(self, audio: np.ndarray, **_kw: object):
+        def transcribe(self, audio: np.ndarray, language: str | None = None, **_kw: object):
+            call = len(fake.calls)
             fake.calls.append((self.device, len(audio)))
+            fake.languages.append(language)
             seconds = len(audio) / SR
 
             def segments():
                 if fake.fail_on_cuda and self.device == "cuda":
                     raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
-                yield Seg(seconds, [W(f" {seconds:g}s", 1.0, 1.5)])
+                if call not in fake.silent:
+                    yield Seg(seconds, [W(f" {seconds:g}s", 1.0, 1.5)])
 
-            return segments(), None
+            detected = language or (fake.detects[call] if call < len(fake.detects) else "en")
+            return segments(), types.SimpleNamespace(language=detected)
 
     pkg = types.ModuleType("faster_whisper")
     pkg.WhisperModel = WhisperModel  # type: ignore[attr-defined]
@@ -194,3 +201,31 @@ def test_whole_array_is_still_one_call(monkeypatch: pytest.MonkeyPatch):
     words = transcribe.transcribe(audio, device="cpu", log=lambda _m: None)
     assert fake.calls == [("cpu", 90 * SR)]
     assert words == [Word(1.0, 1.5, "90s")]
+
+
+def test_language_from_the_first_window_with_speech_is_used_for_the_rest(monkeypatch: pytest.MonkeyPatch):
+    fake = install(monkeypatch)
+    fake.silent = {0}  # intro music: nothing heard, and its guess ("cy") isn't kept
+    fake.detects = ["cy", "de", "en"]
+    logs: list[str] = []
+    words = transcribe.transcribe_windows(reader([]), WINDOWS, device="cpu", log=logs.append)
+    assert fake.languages == [None, None, "de"]
+    assert "language: de (detected at 590s, used for the rest)" in logs
+    assert len(words) == 2
+
+
+def test_a_given_language_is_never_replaced(monkeypatch: pytest.MonkeyPatch):
+    fake = install(monkeypatch)
+    fake.detects = ["de", "de", "de"]
+    logs: list[str] = []
+    transcribe.transcribe_windows(reader([]), WINDOWS, device="cpu", language="en", log=logs.append)
+    assert fake.languages == ["en", "en", "en"]
+    assert not any(m.startswith("language:") for m in logs)
+
+
+def test_one_window_says_nothing_about_the_language(monkeypatch: pytest.MonkeyPatch):
+    fake = install(monkeypatch)
+    logs: list[str] = []
+    transcribe.transcribe(np.zeros(90 * SR, dtype=np.float32), device="cpu", log=logs.append)
+    assert fake.languages == [None]
+    assert not any(m.startswith("language:") for m in logs)

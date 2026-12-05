@@ -158,8 +158,9 @@ def _run(read: Reader, windows: list[tuple[float, float]], model_size: str, devi
     total = windows[-1][1] if windows else 0.0
     for start, end in windows:
         audio = read(start, end - start)
-        segments, _ = model.transcribe(audio, word_timestamps=True, vad_filter=True, language=language)
+        segments, info = model.transcribe(audio, word_timestamps=True, vad_filter=True, language=language)
         del audio  # whisper keeps its own features, the samples aren't needed while it runs
+        before = len(words)
         # segments is a lazy generator, the actual GPU work happens while iterating
         for seg in segments:
             for w in seg.words or []:
@@ -168,6 +169,11 @@ def _run(read: Reader, windows: list[tuple[float, float]], model_size: str, devi
                     words.append(Word(start + float(w.start), start + float(w.end), text))
             if on_progress and total > 0:
                 on_progress((start + float(seg.end)) / total)
+        if language is None and len(words) > before and len(windows) > 1:
+            # whisper detects the language per call. Keep the one from the first window with speech
+            # for the rest: a window of music or a few shouted words is where it guesses wrong.
+            language = info.language
+            log(f"language: {language} (detected at {start:.0f}s, used for the rest)")
         # a window with no speech yields no segments, so say it's done here
         if on_progress and total > 0:
             on_progress(end / total)
