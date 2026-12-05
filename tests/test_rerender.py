@@ -333,3 +333,53 @@ def test_temp_clips_still_open_elsewhere_are_skipped(tmp_path: Path):
     with open(tmp_path / "v_clip02.tmp.mp4", "rb"):  # like ffmpeg still writing a re-render
         pipeline._remove_temp_clips(tmp_path, "v")
         assert sorted(p.name for p in tmp_path.iterdir()) == ["v_clip02.tmp.mp4"]
+
+
+def _capture_hooks(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    hooks: list[str | None] = []
+
+    def build_ass(*_a: object, hook: str | None = None, **_kw: object) -> str:
+        hooks.append(hook)
+        return ""
+
+    def make_cover(*_a: object, title: str | None = None, **_kw: object) -> None:
+        hooks.append(f"cover: {title}")
+        raise RuntimeError("no cover in this test")
+
+    _capture_layouts(monkeypatch)
+    monkeypatch.setattr(pipeline, "build_ass", build_ass)
+    monkeypatch.setattr(pipeline.thumbnail, "make_cover", make_cover)
+    return hooks
+
+
+def test_rerender_burns_in_the_current_title_as_the_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest = fake_run(tmp_path)
+    data = json.loads(manifest.read_text())
+    data["render"]["hook"] = True
+    # clip 1's title was rewritten on the review page after the run burned in the old one
+    data["clips"][0].update(hook="Old title", copy={"title": "New title", "description": "", "hashtags": []})
+    data["clips"][1]["hook"] = "no way he did that"  # a run without --copy: the hook came from the transcript
+    manifest.write_text(json.dumps(data))
+    hooks = _capture_hooks(monkeypatch)
+    assert rerender_clip(manifest, 1, 10, 15, log=lambda _m: None)["hook"] == "New title"
+    assert rerender_clip(manifest, 2, 21, 25, log=lambda _m: None)["hook"] == "no way he did that"
+    # the cover draws the hook too (#173)
+    assert hooks == ["New title", "cover: New title", "no way he did that", "cover: no way he did that"]
+    assert json.loads(manifest.read_text())["clips"][0]["hook"] == "New title"
+
+
+def test_no_hook_without_the_hook_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest = fake_run(tmp_path)  # render has no hook
+    data = json.loads(manifest.read_text())
+    data["clips"][0]["copy"] = {"title": "A title", "description": "", "hashtags": []}
+    manifest.write_text(json.dumps(data))
+    hooks = _capture_hooks(monkeypatch)
+    entry = rerender_clip(manifest, 1, 10, 15, log=lambda _m: None)
+    assert hooks == ["cover: None"] and "hook" not in entry  # no words and no hook: no .ass at all
+
+
+def test_clip_hook():
+    assert pipeline.clip_hook({"hook": "old", "copy": {"title": "new"}}) == "new"
+    assert pipeline.clip_hook({"hook": "old"}) == "old"
+    assert pipeline.clip_hook({"hook": "old", "copy": None}) == "old"
+    assert pipeline.clip_hook({}) is None

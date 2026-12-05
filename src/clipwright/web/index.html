@@ -55,6 +55,8 @@
   .clip .post { font-size: 13px; display: grid; gap: 2px; }
   .clip .post strong { font-size: 14px; }
   .clip .post .tags { color: var(--muted); }
+  .clip .hook-note { font-size: 13px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+  .clip .hook-note:empty { display: none; }
   .clip .files a { color: var(--muted); }
   .clip .actions { display: flex; gap: 8px; margin-top: auto; }
   .clip .actions button { flex: 1; }
@@ -346,14 +348,13 @@ function clipCard(job, manifest, clip, n) {
     start = clip.start; end = clip.end; layout = layoutSelect.value = saved;
     err.textContent = ""; showTimes();
   });
-  const rerender = button("Re-render", async () => {
-    if (end - start < 1) { err.textContent = "a clip has to be at least 1s long"; return; }
-    const body = editBody(clip, start, end, layout, saved);
-    if (!body) return;
+  // re-renders with `body` from the button `pressed`; on success every card is rebuilt
+  const renderWith = async (body, pressed) => {
+    const label = pressed.textContent;
     err.textContent = "";
     card.classList.add("busy");
-    rerender.disabled = reset.disabled = layoutSelect.disabled = true;
-    rerender.textContent = "Rendering...";
+    rerender.disabled = reset.disabled = layoutSelect.disabled = pressed.disabled = true;
+    pressed.textContent = "Rendering...";
     // let go of the file first: on Windows the server can't replace a file that's still being streamed
     video.pause();
     video.removeAttribute("src");
@@ -366,11 +367,17 @@ function clipCard(job, manifest, clip, n) {
     } catch (e) {
       err.textContent = `re-render failed: ${e.message}`;
       video.src = src;
-      rerender.textContent = "Re-render";
-      layoutSelect.disabled = false;
+      pressed.textContent = label;
+      layoutSelect.disabled = pressed.disabled = false;
       card.classList.remove("busy");
       showTimes();
     }
+  };
+  const rerender = button("Re-render", async () => {
+    if (end - start < 1) { err.textContent = "a clip has to be at least 1s long"; return; }
+    const body = editBody(clip, start, end, layout, saved);
+    if (!body) return;
+    await renderWith(body, rerender);
   }, "primary");
 
   const keepRow = el("div", "actions");
@@ -418,6 +425,20 @@ function clipCard(job, manifest, clip, n) {
     }
   };
   showPost(clip.copy);
+  // with --hook the title is burned into the first seconds of the clip. After a rewrite the video
+  // still shows the old one until it's rendered again (over the range it has now)
+  const hookNote = el("div", "hook-note");
+  const showHookNote = () => {
+    hookNote.replaceChildren();
+    if (!manifest.render?.hook || !clip.copy || clip.hook === clip.copy.title) return;
+    // takes along a trim or layout change that's waiting on this card, same as the main Re-render
+    const again = button("Re-render", async () => {
+      if (end - start < 1) { err.textContent = "a clip has to be at least 1s long"; return; }
+      await renderWith(editBody(clip, start, end, layout, saved) ?? { start: clip.start, end: clip.end }, again);
+    });
+    hookNote.append(el("span", null, "the hook in the video is out of date"), again);
+  };
+  showHookNote();
   // writes the text for this clip's current range: after a trim, or for a run that didn't ask for it.
   // Uses the form's "Write titles with" choice if one is set, otherwise whatever the run used
   const titleLabel = () => (clip.copy ? "Rewrite title" : "Write title");
@@ -434,6 +455,7 @@ function clipCard(job, manifest, clip, n) {
       clip.post = updated.manifest.clips[n - 1].post;
       showPost(clip.copy);
       showFiles();  // the first title adds the .txt
+      showHookNote();
       // only the text changed, keep the cards (and their videos) as they are
       shownManifest = JSON.stringify(updated.manifest);
     } catch (e) {
@@ -444,7 +466,7 @@ function clipCard(job, manifest, clip, n) {
   });
   const titleRow = el("div", "actions");
   titleRow.append(writeTitle);
-  meta.append(times, score, why, post, files, startRow, endRow, layoutRow, editRow, keepRow);
+  meta.append(times, score, why, post, hookNote, files, startRow, endRow, layoutRow, editRow, keepRow);
   // a title is written from the transcript, without one there's nothing to send
   if (manifest.words) meta.append(titleRow);
   meta.append(err);

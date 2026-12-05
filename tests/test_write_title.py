@@ -265,3 +265,15 @@ def test_page_links_the_post_text_and_refreshes_it():
     write = html[html.index("const writeTitle = button("):]
     write = write[:write.index("titleRow.append(writeTitle)")]
     assert "clip.post = updated.manifest.clips[n - 1].post;" in write and "showFiles();" in write
+
+
+def test_page_flags_an_out_of_date_hook():
+    html = (Path(__file__).parents[1] / "src" / "clipwright" / "web" / "index.html").read_text(encoding="utf-8")
+    note = html[html.index("const showHookNote = () => {"):]
+    note = note[:note.index("showHookNote();")]
+    # only for --hook runs, and only when the burned-in hook isn't the current title
+    assert "manifest.render?.hook" in note and "clip.hook === clip.copy.title" in note
+    # a pending trim or layout goes along, an untouched card renders its current range
+    assert "renderWith(editBody(clip, start, end, layout, saved) ?? { start: clip.start, end: clip.end }" in note
+    write = html[html.index("const writeTitle = button("):]
+    assert "showHookNote();" in write[:write.index("titleRow.append(writeTitle)")]

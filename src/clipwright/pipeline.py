@@ -555,10 +555,11 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
         # otherwise ffprobe fails and all you get is its command line
         raise ValueError(f"the original video is gone ({source}), was it moved or renamed?")
     info = probe(source)
+    hook = clip_hook(entry) if opts.hook else None
     log(f"re-rendering {entry['file']}: {start:.1f}s - {end:.1f}s, {opts.layout} layout")
     try:
         r = _render_one(info, words, start, end, out_dir, base, opts, suffix=".tmp", log=log,
-                        hook=entry.get("hook") if opts.hook else None, cuts=_saved_cuts(source),
+                        hook=hook, cuts=_saved_cuts(source),
                         on_progress=lambda f: progress("render", f))
     except BaseException:
         for leftover in (f"{base}.tmp.mp4", f"{base}.tmp.ass", f"{base}.tmp.srt", f"{base}.tmp.jpg"):
@@ -582,8 +583,17 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
                  edited=bool(entry.get("edited")) or moved)
     if layout is not None:
         entry["layout"] = layout
+    if hook:
+        entry["hook"] = hook
     _write_manifest(manifest, data)
     return dict(entry)
+
+
+def clip_hook(entry: dict[str, Any]) -> str | None:
+    """The hook a --hook clip should show: its title when it has one (a run with --copy, or one
+    written later on the review page), like run() does, otherwise the hook it was rendered with."""
+    title = (entry.get("copy") or {}).get("title")
+    return str(title) if title else entry.get("hook")
 
 
 def _saved_cuts(source: Path) -> list[float]:
