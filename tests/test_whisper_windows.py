@@ -11,22 +11,36 @@ from clipwright.transcribe import Word, plan_windows
 SR = transcribe.SAMPLE_RATE
 
 
+def plan(db: np.ndarray, hop: float, duration: float) -> list[tuple[float, float]]:
+    """The planner with 10 minute windows and a 30 s search, which the numbers below are made for."""
+    return plan_windows(db, hop, duration, 600.0, 30.0)
+
+
+def test_default_windows_keep_whisper_features_small():
+    # faster-whisper's feature extraction peaks at ~1 MB per second of audio it's given, so no
+    # window may be longer than about 140 s with the defaults
+    rng = np.random.default_rng(2)
+    windows = plan_windows(rng.uniform(-40, -10, 3 * 3600 * 2), 0.5, 3 * 3600.0)
+    assert max(b - a for a, b in windows) <= transcribe.WINDOW_SECONDS + transcribe.CUT_SEARCH <= 140
+    assert len(windows) == pytest.approx(3 * 3600 / transcribe.WINDOW_SECONDS, abs=6)
+
+
 def test_short_audio_is_one_window():
     db = np.full(100, -20.0)
-    assert plan_windows(db, 0.5, 50.0) == [(0.0, 50.0)]
+    assert plan(db, 0.5, 50.0) == [(0.0, 50.0)]
     # up to length + search still fits in one window
-    assert plan_windows(np.full(1260, -20.0), 0.5, 630.0) == [(0.0, 630.0)]
+    assert plan(np.full(1260, -20.0), 0.5, 630.0) == [(0.0, 630.0)]
 
 
 def test_nothing_to_plan_for_no_audio():
-    assert plan_windows(np.zeros(0), 0.5, 0.0) == []
+    assert plan(np.zeros(0), 0.5, 0.0) == []
 
 
 def test_cut_goes_to_the_quietest_point_near_the_plan():
     db = np.full(3000, -20.0)  # 25 minutes at hop 0.5
     db[1180] = -45.0  # 590 s, inside 600 +- 30
     db[2500] = -60.0  # quieter, but 650 s past the first cut, out of the search range for the first one
-    windows = plan_windows(db, 0.5, 1500.0)
+    windows = plan(db, 0.5, 1500.0)
     assert windows[0] == (0.0, 590.25)
     assert windows[1][0] == 590.25
     # 590 + 600 = 1190 +- 30 is all -20, so the cut stays on the plan
@@ -35,13 +49,13 @@ def test_cut_goes_to_the_quietest_point_near_the_plan():
 
 
 def test_flat_curve_cuts_on_the_plan():
-    assert plan_windows(np.full(3000, -20.0), 0.5, 1500.0) == [(0.0, 599.75), (599.75, 1199.75), (1199.75, 1500.0)]
+    assert plan(np.full(3000, -20.0), 0.5, 1500.0) == [(0.0, 599.75), (599.75, 1199.75), (1199.75, 1500.0)]
 
 
 def test_windows_are_back_to_back_and_cover_everything():
     rng = np.random.default_rng(1)
     db = rng.uniform(-40, -10, 3 * 3600 * 2)
-    windows = plan_windows(db, 0.5, 3 * 3600.0)
+    windows = plan(db, 0.5, 3 * 3600.0)
     assert windows[0][0] == 0.0 and windows[-1][1] == 3 * 3600.0
     assert all(a[1] == b[0] for a, b in zip(windows, windows[1:], strict=False))
     lengths = [b - a for a, b in windows]
@@ -52,13 +66,13 @@ def test_windows_are_back_to_back_and_cover_everything():
 def test_short_tail_is_merged_into_the_last_window():
     db = np.full(2500, -20.0)
     db[1199] = -50.0  # cut at 599.75
-    windows = plan_windows(db, 0.5, 1210.0)
+    windows = plan(db, 0.5, 1210.0)
     # 1210 - 599.75 = 610 fits in one window, no 10 s piece at the end
     assert windows == [(0.0, 599.75), (599.75, 1210.0)]
 
 
 def test_curve_shorter_than_the_duration_cuts_on_the_plan():
-    windows = plan_windows(np.full(10, -20.0), 0.5, 1500.0)
+    windows = plan(np.full(10, -20.0), 0.5, 1500.0)
     assert windows[0] == (0.0, 600.0)
     assert windows[-1][1] == 1500.0
 

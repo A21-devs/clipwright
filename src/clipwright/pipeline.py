@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import numpy as np
+import numpy.typing as npt
 
 from . import (
     aipick,
@@ -96,8 +97,11 @@ def analyze(info: MediaInfo, job: Job, log: Log,
             db, silent = np.asarray(saved[0], dtype=np.float64), saved[1]
         else:
             log("reading audio")
-            # whisper needs the samples; otherwise only the loudness is kept, a chunk at a time
-            db, pcm = audio.read_loudness(info.path, job.hop, keep_samples=_will_transcribe(job, store),
+            # a short video's samples are kept for whisper, so they aren't decoded twice. A long one
+            # is decoded again a window at a time when whisper gets to it (_transcribe), so the
+            # whole track is never in memory.
+            keep = _will_transcribe(job, store) and info.duration <= transcribe.WINDOW_SECONDS + transcribe.CUT_SEARCH
+            db, pcm = audio.read_loudness(info.path, job.hop, keep_samples=keep,
                                           expected=info.duration, on_progress=lambda f: progress("audio", f))
             silent = bool(len(db)) and float(np.max(db)) <= audio.SILENCE_DB + 1.0
             if store:
@@ -153,13 +157,9 @@ def analyze(info: MediaInfo, job: Job, log: Log,
             words = cached_words
             progress("transcribe", 1.0)
         elif transcribe.available():
-            if pcm is None:  # the loudness came from the cache, whisper still needs the samples
-                log("reading audio for whisper")
-                pcm = audio.decode_pcm(info.path, expected=info.duration)
             log(f"transcribing (whisper {job.whisper_model})")
             progress("transcribe", 0.0)
-            words = transcribe.transcribe(pcm, job.whisper_model, language=job.language, log=log,
-                                          on_progress=lambda f: progress("transcribe", f))
+            words = _transcribe(info, job, db, pcm, log, progress)
             if store:
                 # an empty transcript is kept too, a video with no speech shouldn't be transcribed every run
                 store.put_words(job.whisper_model, job.language, words)
@@ -187,6 +187,30 @@ def analyze(info: MediaInfo, job: Job, log: Log,
     )
     log(f"analysis done in {time.perf_counter() - t:.1f}s ({len(cuts)} cuts, {len(words)} words)")
     return sig, words
+
+
+def _transcribe(info: MediaInfo, job: Job, db: npt.NDArray[np.float64], pcm: npt.NDArray[np.float32] | None,
+                log: Log, progress: Progress) -> list[transcribe.Word]:
+    """Whisper on the kept samples when there are some, otherwise on windows of the track cut at
+    quiet points of the loudness curve, each decoded right before whisper needs it."""
+    def on_progress(f: float) -> None:
+        progress("transcribe", f)
+
+    if pcm is not None:
+        return transcribe.transcribe_windows(lambda _start, _duration: pcm, [(0.0, len(pcm) / audio.SAMPLE_RATE)],
+                                             job.whisper_model, language=job.language, log=log,
+                                             on_progress=on_progress)
+    # the curve covers the whole track, which can run past the container's duration
+    windows = transcribe.plan_windows(db, job.hop, max(info.duration, len(db) * job.hop),
+                                      transcribe.WINDOW_SECONDS, transcribe.CUT_SEARCH)
+    if len(windows) > 1:
+        log(f"transcribing in {len(windows)} parts of about {transcribe.WINDOW_SECONDS:.0f}s")
+
+    def read(start: float, duration: float) -> npt.NDArray[np.float32]:
+        return audio.decode_pcm(info.path, start=start, duration=duration)
+
+    return transcribe.transcribe_windows(read, windows, job.whisper_model, language=job.language, log=log,
+                                         on_progress=on_progress)
 
 
 def _will_transcribe(job: Job, store: cache.AnalysisCache | None) -> bool:

@@ -142,16 +142,11 @@ def test_silent_track_is_remembered(video: Path, monkeypatch: pytest.MonkeyPatch
 def test_whisper_still_gets_samples_when_loudness_is_cached(video: Path, fakes: Counts,
                                                              monkeypatch: pytest.MonkeyPatch):
     analyze(video)  # no captions: caches loudness only
-    heard: list[int] = []
-
-    def fake_transcribe(pcm: np.ndarray, *_a: object, **_k: object) -> list[transcribe.Word]:
-        heard.append(len(pcm))
-        return [transcribe.Word(21.0, 21.4, "hello.")]
-
+    fake = Whisper([transcribe.Word(21.0, 21.4, "hello.")])
     monkeypatch.setattr(transcribe, "available", lambda: True)
-    monkeypatch.setattr(transcribe, "transcribe", fake_transcribe)
+    monkeypatch.setattr(transcribe, "transcribe_windows", fake)
     _sig, words = pipeline.analyze(info_for(video), pipeline.Job(source=video), log=lambda _m: None)
-    assert heard == [60 * audio.SAMPLE_RATE] and words
+    assert fake.heard == [60 * audio.SAMPLE_RATE] and words
     assert fakes.decodes == 2
 
 
@@ -173,10 +168,12 @@ class Whisper:
     def __init__(self, words: list[transcribe.Word]) -> None:
         self.words = words
         self.calls: list[tuple[str, str | None]] = []
+        self.heard: list[int] = []
 
-    def __call__(self, _pcm: np.ndarray, model: str, language: str | None = None,
+    def __call__(self, read: Any, windows: list[tuple[float, float]], model: str, language: str | None = None,
                  **_k: object) -> list[transcribe.Word]:
         self.calls.append((model, language))
+        self.heard = [len(read(a, b - a)) for a, b in windows]
         return list(self.words)
 
 
@@ -184,7 +181,7 @@ class Whisper:
 def whisper(monkeypatch: pytest.MonkeyPatch) -> Whisper:
     fake = Whisper([transcribe.Word(21.0, 21.4, "no"), transcribe.Word(21.4, 21.9, "way.")])
     monkeypatch.setattr(transcribe, "available", lambda: True)
-    monkeypatch.setattr(transcribe, "transcribe", fake)
+    monkeypatch.setattr(transcribe, "transcribe_windows", fake)
     return fake
 
 
@@ -229,7 +226,7 @@ def test_failed_transcription_keeps_audio_and_cuts(video: Path, fakes: Counts, m
         raise RuntimeError("CUDA out of memory")
 
     monkeypatch.setattr(transcribe, "available", lambda: True)
-    monkeypatch.setattr(transcribe, "transcribe", crash)
+    monkeypatch.setattr(transcribe, "transcribe_windows", crash)
     with pytest.raises(RuntimeError):
         captioned(video)
     saved = AnalysisCache(video)
@@ -294,6 +291,47 @@ def test_samples_are_only_kept_when_whisper_will_run(video: Path, fakes: Counts,
     captioned(video)  # fills the cache with the transcript
     captioned(video, hop=0.25)  # loudness has to be read again, the transcript is cached
     assert kept == [False, True, True, False]
+
+
+def test_short_video_gives_whisper_the_kept_samples(video: Path, fakes: Counts, whisper: Whisper):
+    captioned(video, cache=False)
+    assert whisper.heard == [60 * audio.SAMPLE_RATE]
+    assert fakes.decodes == 1
+
+
+def test_long_video_is_transcribed_a_window_at_a_time(video: Path, whisper: Whisper,
+                                                      monkeypatch: pytest.MonkeyPatch):
+    """With 20 s windows the 60 s fake track is too long to keep, so each window is decoded on its
+    own with ffmpeg's -ss/-t, cut at the quiet points of the curve."""
+    reads: list[tuple[float | None, float | None]] = []
+
+    def chunks(_path: Path, sample_rate: int, start: float | None, duration: float | None) -> Any:
+        reads.append((start, duration))
+        t = np.arange(60 * sample_rate) / sample_rate
+        # loud, with a dip to silence at 19 s and 41 s for the cuts to find
+        x = np.where((np.abs(t - 19.25) < 0.25) | (np.abs(t - 41.25) < 0.25), 0.0, 0.5 * np.sin(2 * np.pi * 220 * t))
+        a = int((start or 0.0) * sample_rate)
+        b = len(x) if duration is None else a + int(duration * sample_rate)
+        yield np.round(x[a:b] * 32767).astype(np.int16)
+
+    kept: list[bool] = []
+    real = audio.read_loudness
+
+    def spy(*a: Any, **k: Any) -> Any:
+        kept.append(k["keep_samples"])
+        return real(*a, **k)
+
+    monkeypatch.setattr(audio, "_pcm_chunks", chunks)
+    monkeypatch.setattr(audio, "read_loudness", spy)
+    monkeypatch.setattr(scenes, "scan", lambda *_a, **_k: ([], Motion(5.0, np.zeros((300, 4), np.float32))))
+    monkeypatch.setattr(transcribe, "WINDOW_SECONDS", 20.0)
+    monkeypatch.setattr(transcribe, "CUT_SEARCH", 5.0)
+    logs: list[str] = []
+    pipeline.analyze(info_for(video), pipeline.Job(source=video, cache=False), log=logs.append)
+    assert kept == [False]
+    assert reads == [(None, None), (0.0, 19.25), (19.25, 22.0), (41.25, 18.75)]
+    assert whisper.heard == [19.25 * audio.SAMPLE_RATE, 22 * audio.SAMPLE_RATE, 18.75 * audio.SAMPLE_RATE]
+    assert "transcribing in 3 parts of about 20s" in logs
 
 
 def test_audio_stage_moves_while_decoding(video: Path, fakes: Counts):

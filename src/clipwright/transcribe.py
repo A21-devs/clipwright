@@ -99,12 +99,15 @@ def _offline() -> bool:
     return bool(constants.HF_HUB_OFFLINE)
 
 
-# Long audio goes to whisper in windows of about this many seconds, so only one window's
-# samples (10 min = 38 MB of float32) and whisper's features for it are in memory at a time.
-WINDOW_SECONDS = 600.0
+# Long audio goes to whisper in windows of about this many seconds, so only one window is in
+# memory at a time. What decides the size is faster-whisper's feature extraction, which peaks at
+# about 1 MB per second of audio it's given (587 MB for 10 minutes, 117 MB for 2; the samples
+# themselves are 64 kB a second). Whisper reads 30 s at a time anyway, so a cut at a quiet point
+# every 2 minutes costs little.
+WINDOW_SECONDS = 120.0
 # each cut is moved to the quietest hop within this many seconds of the planned point,
 # so it falls between words instead of in the middle of one
-CUT_SEARCH = 30.0
+CUT_SEARCH = 20.0
 
 Reader = Callable[[float, float], npt.NDArray[np.float32]]
 
