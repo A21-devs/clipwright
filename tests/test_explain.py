@@ -3,8 +3,18 @@ import re
 from html.parser import HTMLParser
 
 import numpy as np
+import pytest
 
-from clipwright.explain import best_start_scores, build_html, downsample, lanes
+from clipwright.explain import (
+    best_start_scores,
+    build_html,
+    downsample,
+    lanes,
+    load_timeline,
+    page,
+    save_timeline,
+    timeline,
+)
 from clipwright.segment import Clip, Options, Signals, candidates, pick
 
 
@@ -118,3 +128,24 @@ def test_rendered_lengths_show_when_pauses_were_cut():
     first, second = sorted(later_first, key=lambda c: c.start)
     assert f"12s after cutting pauses, {first.duration:.0f}s range" in page
     assert f"({second.duration:.0f}s)" in page
+
+
+def test_a_saved_timeline_draws_the_same_page(tmp_path):
+    sig = signals(seconds=1200, hop=0.25)  # 4800 hops, so the lanes are binned
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    tl = timeline(sig, opt, cands)
+    assert all(len(lane.values) <= 1500 for lane in tl.lanes)
+    assert np.isnan(tl.lanes[0].values).any()  # seconds where no clip starts
+    save_timeline(tl, tmp_path / "x_explain.json")
+    loaded = load_timeline(tmp_path / "x_explain.json")
+    assert page(loaded, picked, "x.mp4") == build_html(sig, opt, cands, picked, "x.mp4")
+
+
+def test_loading_something_else_is_a_value_error(tmp_path):
+    bad = tmp_path / "bad.json"
+    for text in ("not json", '{"version": 2}', '{"version": 1, "lanes": [1]}', "[]"):
+        bad.write_text(text)
+        with pytest.raises(ValueError):
+            load_timeline(bad)

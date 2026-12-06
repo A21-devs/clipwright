@@ -10,14 +10,20 @@ Each signal the scorer uses gets a lane on a shared timeline:
 The picked clips are shaded across every lane and listed with their score and reasons below.
 Long videos are binned down to at most MAX_POINTS points per lane, so a 3 hour VOD is still a
 page of a few hundred KB.
+
+The binned lanes, cuts and keyword hits (a Timeline) are also saved as <video>_explain.json, so a
+clip re-timed on the review page can be shaded at its new range without analysing the video again.
 """
 
 from __future__ import annotations
 
 import html
+import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -124,13 +130,66 @@ def lanes(sig: Signals, cands: Sequence[Clip]) -> list[Lane]:
     return out
 
 
+@dataclass(frozen=True)
+class Timeline:
+    """Everything the report draws except the picked clips: the lanes binned to at most
+    MAX_POINTS values (each lane's hop is the binned step), the cuts, the keyword hits and the
+    settings line."""
+    duration: float
+    lanes: tuple[Lane, ...]
+    cuts: tuple[float, ...]
+    keywords: tuple[tuple[float, str], ...]
+    settings: str
+
+
+def timeline(sig: Signals, opt: Options, cands: Sequence[Clip]) -> Timeline:
+    binned: list[Lane] = []
+    for lane in lanes(sig, cands):
+        values = downsample(lane.values)
+        step = lane.hop * len(lane.values) / len(values) if len(values) else lane.hop
+        binned.append(Lane(lane.name, values, step, lane.note))
+    settings = (f"{opt.count} clips, {opt.min_len:g}-{opt.max_len:g}s, "
+                f"at least {opt.min_gap:g}s apart, {_clock(sig.duration)} of video")
+    return Timeline(sig.duration, tuple(binned), tuple(sig.cuts), tuple(sig.keywords), settings)
+
+
+def save_timeline(tl: Timeline, path: Path) -> None:
+    def finite(values: FloatArray) -> list[float | None]:  # JSON has no NaN
+        return [float(v) if math.isfinite(float(v)) else None for v in values]
+
+    data = {"version": 1, "duration": tl.duration, "settings": tl.settings, "cuts": list(tl.cuts),
+            "keywords": [[t, p] for t, p in tl.keywords],
+            "lanes": [{"name": ln.name, "hop": ln.hop, "note": ln.note, "values": finite(ln.values)}
+                      for ln in tl.lanes]}
+    path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+
+
+def load_timeline(path: Path) -> Timeline:
+    """Raises OSError if the file can't be read and ValueError if it isn't a saved Timeline."""
+    try:
+        data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("version") != 1:
+            raise ValueError(f"unknown version {data.get('version')!r}")
+        rows = tuple(Lane(str(ln["name"]), np.array([np.nan if v is None else float(v) for v in ln["values"]]),
+                          float(ln["hop"]), str(ln["note"])) for ln in data["lanes"])
+        return Timeline(float(data["duration"]), rows, tuple(float(t) for t in data["cuts"]),
+                        tuple((float(t), str(p)) for t, p in data["keywords"]), str(data["settings"]))
+    except (KeyError, TypeError, AttributeError) as e:
+        raise ValueError(f"not a saved report timeline ({e!r})") from e
+
+
 def build_html(sig: Signals, opt: Options, cands: Sequence[Clip], picked: Sequence[Clip], title: str,
                lengths: Sequence[float] | None = None) -> str:
     """The report page. `cands` are all the scored windows (segment.candidates), `picked` the
     clips that were rendered (in any order). `lengths` are the rendered lengths in the same order
     as `picked`, when they differ from the ranges (--jumpcut)."""
-    duration = sig.duration
-    rows = lanes(sig, cands)
+    return page(timeline(sig, opt, cands), picked, title, lengths)
+
+
+def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[float] | None = None) -> str:
+    """build_html from a Timeline, for drawing the same signals with different clips."""
+    duration = tl.duration
+    rows = list(tl.lanes)
     # one extra lane for the cut ticks and keyword marks
     height = (len(rows) + 1) * (LANE_H + GAP) + 30
     svg: list[str] = [f'<svg viewBox="0 0 {WIDTH} {height}" role="img" '
@@ -139,7 +198,7 @@ def build_html(sig: Signals, opt: Options, cands: Sequence[Clip], picked: Sequen
     clips = [picked[i] for i in order]
     rendered = [lengths[i] for i in order] if lengths is not None else [c.duration for c in clips]
     # backgrounds and labels first, then the picks shaded over them, then the lines on top
-    for i, lane in enumerate([*rows, Lane("cuts", np.zeros(0), 1.0, f"{len(sig.cuts)} scene cuts")]):
+    for i, lane in enumerate([*rows, Lane("cuts", np.zeros(0), 1.0, f"{len(tl.cuts)} scene cuts")]):
         y0 = i * (LANE_H + GAP)
         svg.append(f'<rect class="lane" x="{LABEL_W}" y="{y0}" width="{WIDTH - LABEL_W}" height="{LANE_H}"/>')
         svg.append(f'<text class="name" x="4" y="{y0 + 20}">{html.escape(lane.name)}</text>')
@@ -152,16 +211,14 @@ def build_html(sig: Signals, opt: Options, cands: Sequence[Clip], picked: Sequen
                    f'score {c.score:.2f}</title></rect>')
         svg.append(f'<text class="num" x="{(x0 + x1) / 2:.1f}" y="{height - 34}">{n}</text>')
     for i, lane in enumerate(rows):
-        values = downsample(lane.values)
-        step = lane.hop * len(lane.values) / len(values) if len(values) else lane.hop
-        d = _path(values, step, duration, i * (LANE_H + GAP))
+        d = _path(lane.values, lane.hop, duration, i * (LANE_H + GAP))
         if d:
             svg.append(f'<path class="line l{i}" d="{d}"/>')
     y0 = len(rows) * (LANE_H + GAP)
-    for t in sig.cuts:
+    for t in tl.cuts:
         x = _x(t, duration)
         svg.append(f'<line class="cut" x1="{x:.1f}" x2="{x:.1f}" y1="{y0 + 4}" y2="{y0 + LANE_H / 2}"/>')
-    for t, phrase in sig.keywords:
+    for t, phrase in tl.keywords:
         x = _x(t, duration)
         svg.append(f'<line class="kw" x1="{x:.1f}" x2="{x:.1f}" y1="{y0 + LANE_H / 2}" y2="{y0 + LANE_H - 4}">'
                    f'<title>{_clock(t)} "{html.escape(phrase)}"</title></line>')
@@ -179,9 +236,7 @@ def build_html(sig: Signals, opt: Options, cands: Sequence[Clip], picked: Sequen
         f"<li><b>{n}.</b> {_clock(c.start)} - {_clock(c.end)} ({_length(c.duration, length)}), "
         f"score {c.score:.2f}{': ' + html.escape(', '.join(c.reasons)) if c.reasons else ''}</li>"
         for n, (c, length) in enumerate(zip(clips, rendered, strict=True), 1))
-    settings = (f"{opt.count} clips, {opt.min_len:g}-{opt.max_len:g}s, "
-                f"at least {opt.min_gap:g}s apart, {_clock(duration)} of video")
-    return _PAGE.format(title=html.escape(title), settings=html.escape(settings),
+    return _PAGE.format(title=html.escape(title), settings=html.escape(tl.settings),
                         svg="\n".join(svg), items=items or "<li>no clips</li>")
 
 

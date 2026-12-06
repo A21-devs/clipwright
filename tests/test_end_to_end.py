@@ -82,9 +82,11 @@ def test_explain_writes_a_report_and_a_plain_rerun_removes_it(tmp_path: Path):
     page = (out / "long_explain.html").read_text(encoding="utf-8")
     assert "long.mp4" in page and page.count('class="pick"') == 2
     assert "wrote long_explain.html" in logs
+    assert (out / "long_explain.json").is_file()  # for redrawing it after a re-timed clip
 
     again = json.loads(run(replace(job, explain=False), log=lambda _m: None).read_text())
     assert again["explain"] is None and not (out / "long_explain.html").exists()
+    assert not (out / "long_explain.json").exists()
 
 
 

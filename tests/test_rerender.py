@@ -419,3 +419,30 @@ def test_a_report_that_cant_be_removed_still_lets_the_manifest_update(tmp_path: 
     data = json.loads(manifest.read_text())
     assert data["clips"][0]["start"] == 12 and data["explain"] is None
     assert any(m.startswith("couldn't remove src_explain.html (") for m in logs)
+
+
+def test_moving_a_clip_redraws_the_explain_report_from_its_timeline(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch):
+    import numpy as np
+
+    from clipwright import explain
+    from clipwright.segment import Signals, candidates
+
+    manifest = fake_run(tmp_path)  # clips at 10-15 and 20-25 of a 60s video
+    sig = Signals(0.5, np.zeros(120), cuts=(12.0,))
+    explain.save_timeline(explain.timeline(sig, Options(), candidates(sig, Options())),
+                          tmp_path / "src_explain.json")
+    report = tmp_path / "src_explain.html"
+    report.write_text("<html>old ranges</html>")
+    data = json.loads(manifest.read_text())
+    data["explain"] = report.name
+    manifest.write_text(json.dumps(data))
+    _capture_layouts(monkeypatch)
+    logs: list[str] = []
+    rerender_clip(manifest, 1, 3, 15, log=logs.append)
+    assert json.loads(manifest.read_text())["explain"] == "src_explain.html"
+    page = report.read_text(encoding="utf-8")
+    assert "<b>1.</b> 0:03 - 0:15" in page and "<b>2.</b> 0:20 - 0:25" in page
+    assert "re-timed by hand, scored for the picked range" in page
+    assert page.count("re-timed by hand") == 1  # clip 2 wasn't touched
+    assert "updated src_explain.html with the new range" in logs
