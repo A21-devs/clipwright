@@ -228,3 +228,15 @@ def test_running_counts_match_the_direct_check():
         direct = (b > a and still[a:b].mean() >= 0.9 and not speech[a:b].any()
                   and (sig.loudness[a:b] > 0).mean() <= 0.05)
         assert is_dead(sig, a, b) == bool(direct)
+
+
+def test_dead_share_counts_hops_by_the_same_rule():
+    from clipwright.pipeline import dead_share
+
+    sig = frozen()  # 600 hops, the first 120 moving
+    assert dead_share(sig) == pytest.approx(480 / 600)
+    talk = np.zeros(600)
+    talk[200:260] = 1.0
+    assert dead_share(replace(sig, speech=talk)) == pytest.approx(420 / 600)
+    assert dead_share(replace(sig, still=sig.still[:300])) == pytest.approx(180 / 600)  # unknown past 300
+    assert dead_share(replace(sig, still=None)) == 0.0

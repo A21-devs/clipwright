@@ -179,3 +179,50 @@ def test_no_cache_run_analyses_again_and_agrees(three_runs: dict[str, Any]):
                                        "the picks (#152)")
 def test_cached_run_picks_the_same_clips(three_runs: dict[str, Any]):
     assert three_runs["picks"]["second"] == three_runs["picks"]["first"]
+
+
+def frozen_after(path: Path, moving: int, total: int) -> None:
+    """`moving` seconds of a moving test pattern, then a still frame until `total`, silent track
+    (like Roblox's recorder)."""
+    import subprocess
+
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=30:d={moving}",
+         "-f", "lavfi", "-i", f"color=c=gray:s=320x180:r=30:d={total - moving}",
+         "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono:d={total}",
+         "-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]", "-map", "2:a",
+         "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(path)],
+        check=True,
+    )
+
+
+def test_a_frozen_screen_gives_fewer_clips_instead_of_padding(tmp_path: Path):
+    src = tmp_path / "frozen.mp4"
+    frozen_after(src, 30, 150)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=3, min_len=15, max_len=25),
+              render=RenderOptions(encoder="libx264"), captions=False, cache=False)
+    logs: list[str] = []
+    manifest = json.loads(run(job, log=logs.append).read_text())
+    assert len(manifest["clips"]) == 1
+    assert manifest["clips"][0]["start"] < 30
+    assert any(m.startswith("only 1 clip worth keeping, not 3 (") and "still screen" in m for m in logs), logs
+
+
+def test_a_video_where_nothing_happens_says_so(tmp_path: Path):
+    src = tmp_path / "still.mp4"
+    frozen_after(src, 1, 60)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=2, min_len=15, max_len=25),
+              render=RenderOptions(encoder="libx264"), captions=False, cache=False)
+    with pytest.raises(RuntimeError, match="nothing moves, nobody talks and nothing is loud"):
+        run(job, log=lambda _m: None)
+
+
+def test_a_short_video_says_the_clips_dont_fit(tmp_path: Path):
+    src = tmp_path / "short.mp4"
+    make_video(src, duration=40)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=3, min_len=15, max_len=25),
+              render=RenderOptions(encoder="libx264"), captions=False, cache=False)
+    logs: list[str] = []
+    manifest = json.loads(run(job, log=logs.append).read_text())
+    assert f"only {len(manifest['clips'])} clip" in "\n".join(logs)
+    assert any(m.endswith("fit, not 3") for m in logs) and not any("worth keeping" in m for m in logs)

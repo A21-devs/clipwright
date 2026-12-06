@@ -186,6 +186,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
             counts = Counter(p for _, p in hits)
             log("keywords: " + ", ".join(f'"{p}" {counts[p]}x' for p in job.keywords))
     boundaries = sorted({round((a + b) / 2, 2) for a, b in quiet} | set(transcribe.sentence_ends(words)))
+    raw_motion = motion.per_hop(energy, scenes.FPS, job.hop, len(db))
     sig = segment.Signals(
         hop=job.hop,
         loudness=audio.zscore(db),
@@ -193,7 +194,10 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         cuts=tuple(cuts),
         boundaries=tuple(boundaries),
         keywords=tuple(hits),
-        motion=segment.motion_signal(motion.per_hop(energy, scenes.FPS, job.hop, len(db))),
+        motion=segment.motion_signal(raw_motion),
+        # per_hop fills the hops past the end of the motion with 0, which isn't "nothing moved",
+        # so those are left out and segment.is_dead counts them as unknown
+        still=(raw_motion < motion.STILL)[:int(len(energy) / scenes.FPS / job.hop)],
     )
     log(f"analysis done in {time.perf_counter() - t:.1f}s ({len(cuts)} cuts, {len(words)} words)")
     return sig, words
@@ -447,6 +451,18 @@ def _swap_in(out_dir: Path, bases: list[str]) -> None:
                 final.unlink(missing_ok=True)
 
 
+def dead_share(sig: segment.Signals) -> float:
+    """Share of the video's hops where nothing happens, by the same rule as segment.is_dead but
+    hop by hop: still, no speech, no louder than average."""
+    if sig.still is None or len(sig.still) == 0:
+        return 0.0
+    n = min(len(sig.still), len(sig.loudness))
+    dead = sig.still[:n] & (sig.loudness[:n] <= 0)
+    if sig.speech is not None:
+        dead &= sig.speech[:n] <= 0
+    return float(np.count_nonzero(dead)) / len(sig.loudness)
+
+
 def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     info = probe(job.source)
     log(f"{info.path.name}: {info.duration / 60:.1f} min, {info.width}x{info.height} @ {info.fps:.0f}fps")
@@ -462,7 +478,15 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     else:
         clips = segment.pick(cands, job.clips)
     if not clips:
+        if sig.duration >= job.clips.min_len:
+            raise RuntimeError("no clips found: nothing moves, nobody talks and nothing is loud anywhere "
+                               "in this video")
         raise RuntimeError("no clips found, is the video shorter than --min?")
+    if len(clips) < job.clips.count:
+        # a short video simply has no room for more, that's not a judgement on what's in it
+        dead, some = dead_share(sig), f"{len(clips)} clip{'s' if len(clips) != 1 else ''}"
+        log(f"only {some} worth keeping, not {job.clips.count} ({dead:.0%} of the video is a still screen "
+            "with no speech or sound)" if dead >= 0.25 else f"only {some} fit, not {job.clips.count}")
 
     out_dir = job.out_dir or info.path.with_name(f"{info.path.stem}_shorts")
     out_dir.mkdir(parents=True, exist_ok=True)
