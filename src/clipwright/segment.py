@@ -8,6 +8,11 @@ Signals, all on a timeline of `hop` seconds:
 - cuts: scene cut timestamps (scored by density relative to the whole video's cut rate)
 - keywords: when and which --keywords phrases were said
 - motion: how much the picture changes, z-scored like loudness (see motion_signal)
+- still: which hops have (almost) nothing moving on screen, from the raw motion
+
+A window where the picture is frozen, nobody talks and nothing is louder than average isn't a
+candidate at all (see is_dead), so a video with little going on gets fewer clips instead of
+clips of a still frame.
 
 A window's score rewards sustained energy, a strong peak (something happens), talking,
 movement on screen, and a good first few seconds (the hook). Clips are then snapped to quiet moments or
@@ -50,6 +55,9 @@ class Signals:
     keywords: tuple[tuple[float, str], ...] = ()
     # z-scored motion per hop (motion_signal), None when it wasn't measured
     motion: FloatArray | None = None
+    # per hop: True where the raw motion is under motion.STILL. None when it wasn't measured,
+    # and then no window counts as dead (is_dead)
+    still: npt.NDArray[np.bool_] | None = None
 
     @property
     def duration(self) -> float:
@@ -157,6 +165,25 @@ def _window_score(sig: Signals, a: int, b: int, hook: int,
     return score, reasons
 
 
+# A window is dead when at least this share of its hops are still, it has no words and its
+# loudest moments (95th percentile) are no louder than the video's average. On the 14 min Roblox
+# recording from #142 the two padding clips were 100% still, the four with action 28-72%.
+DEAD_STILL_SHARE = 0.9
+
+
+def is_dead(sig: Signals, a: int, b: int) -> bool:
+    """Nothing happens in the hop range [a, b): the picture is frozen, nobody talks and nothing is
+    loud. A slideshow with narration isn't dead (speech), nor is a still screen with loud game
+    audio. Without the still signal nothing is dead, there's no way to tell."""
+    if sig.still is None or b <= a:
+        return False
+    if float(np.mean(sig.still[a:b])) < DEAD_STILL_SHARE:
+        return False
+    if sig.speech is not None and float(np.max(sig.speech[a:b])) > 0:
+        return False
+    return float(np.percentile(sig.loudness[a:b], 95)) <= 0.0
+
+
 def motion_signal(energy: FloatArray) -> FloatArray:
     """Per-hop motion energy (motion.per_hop) as a score signal. Frame differences are heavy
     tailed: a still screen is ~0, normal play a few units, and a cut or a flash 50+ for a frame.
@@ -193,6 +220,8 @@ def candidates(sig: Signals, opt: Options, step: float = 1.0) -> list[Clip]:
             if not (opt.min_len <= end - start <= opt.max_len) or start < 0:
                 start, end = t, t + length
             a, b = int(start / sig.hop), int(end / sig.hop)
+            if is_dead(sig, a, b):
+                continue
             score, reasons = _window_score(sig, a, b, hook, span=(start, end))
             # tiny preference for longer clips when scores tie
             out.append(Clip(round(start, 2), round(end, 2), score + 0.01 * (end - start) / opt.max_len, tuple(reasons)))
