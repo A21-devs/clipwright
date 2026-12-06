@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
+import logging
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -74,6 +76,7 @@ def ensure_model(model_size: str, log: Callable[[str], None]) -> str:
         from faster_whisper.utils import download_model
     except ImportError:
         return model_size
+    _no_symlink_warning()
     try:
         return str(download_model(model_size, local_files_only=True))
     except ValueError:  # not a known size or a repo id
@@ -86,9 +89,48 @@ def ensure_model(model_size: str, log: Callable[[str], None]) -> str:
     mb = MODEL_MB.get(model_size)
     log(f"downloading whisper {model_size}" + (f" (about {mb} MB)" if mb else "") + ", only needed once")
     t = time.perf_counter()
-    path = str(download_model(model_size))
+    with _no_token_notice():
+        path = str(download_model(model_size))
     log(f"downloaded whisper {model_size} in {time.perf_counter() - t:.0f}s")
     return path
+
+
+SYMLINKS_WARNING = "HF_HUB_DISABLE_SYMLINKS_WARNING"
+
+
+def _no_symlink_warning() -> None:
+    """Turns off huggingface_hub's "your machine does not support symlinks" warning, unless the
+    user set HF_HUB_DISABLE_SYMLINKS_WARNING themselves. Windows without developer mode never has
+    symlinks and the cache works without them, so there's nothing for the user to do about it.
+    huggingface_hub reads the variable once on import, so its constant is set too in case it's
+    already loaded."""
+    if SYMLINKS_WARNING in os.environ:
+        return
+    os.environ[SYMLINKS_WARNING] = "1"
+    constants = sys.modules.get("huggingface_hub.constants")
+    if constants is not None:
+        constants.HF_HUB_DISABLE_SYMLINKS_WARNING = True  # type: ignore[attr-defined]
+
+
+class _DropTokenNotice(logging.Filter):
+    """The Hub answers anonymous downloads with an X-HF-Warning header asking for an HF_TOKEN,
+    which huggingface_hub logs as a warning. The whisper models are public, so it's noise."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "unauthenticated requests" not in record.getMessage()
+
+
+@contextlib.contextmanager
+def _no_token_notice() -> Iterator[None]:
+    """Drops only that notice from huggingface_hub's HTTP logger while the download runs. Any
+    other warning, and every error (those are raised), still gets through."""
+    logger = logging.getLogger("huggingface_hub.utils._http")
+    notice = _DropTokenNotice()
+    logger.addFilter(notice)
+    try:
+        yield
+    finally:
+        logger.removeFilter(notice)
 
 
 def _offline() -> bool:
