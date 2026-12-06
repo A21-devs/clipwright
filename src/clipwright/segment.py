@@ -165,23 +165,48 @@ def _window_score(sig: Signals, a: int, b: int, hook: int,
     return score, reasons
 
 
-# A window is dead when at least this share of its hops are still, it has no words and its
-# loudest moments (95th percentile) are no louder than the video's average. On the 14 min Roblox
-# recording from #142 the two padding clips were 100% still, the four with action 28-72%.
+# A window is dead when at least this share of its hops are still, it has no words and at most
+# DEAD_LOUD_SHARE of its hops are louder than the video's average (so its loudest 5% isn't).
+# On the 14 min Roblox recording from #142 the two padding clips were 100% still, the four
+# with action 28-72%.
 DEAD_STILL_SHARE = 0.9
+DEAD_LOUD_SHARE = 0.05
 
 
-def is_dead(sig: Signals, a: int, b: int) -> bool:
+@dataclass(frozen=True)
+class _Counts:
+    """Running counts for is_dead, worked out once per candidates call so each window costs two
+    lookups instead of a pass over its hops: still[i] is the number of still hops before hop i,
+    loud[i] the number louder than average, words[i] the number with speech."""
+    still: npt.NDArray[np.int64]
+    loud: npt.NDArray[np.int64]
+    words: npt.NDArray[np.int64] | None
+
+
+def _counts(sig: Signals) -> _Counts | None:
+    if sig.still is None:
+        return None
+    def running(flags: npt.NDArray[np.bool_]) -> npt.NDArray[np.int64]:
+        return np.concatenate(([0], np.cumsum(flags, dtype=np.int64)))
+    return _Counts(running(np.asarray(sig.still, dtype=bool)), running(np.asarray(sig.loudness) > 0),
+                   None if sig.speech is None else running(np.asarray(sig.speech) > 0))
+
+
+def is_dead(sig: Signals, a: int, b: int, counts: _Counts | None = None) -> bool:
     """Nothing happens in the hop range [a, b): the picture is frozen, nobody talks and nothing is
     loud. A slideshow with narration isn't dead (speech), nor is a still screen with loud game
-    audio. Without the still signal nothing is dead, there's no way to tell."""
-    if sig.still is None or b <= a:
+    audio. Without the still signal nothing is dead, there's no way to tell, and the same goes for
+    a range that runs past the end of it. `counts` is _counts(sig), to save working it out again."""
+    if sig.still is None or b <= a or b > min(len(sig.still), len(sig.loudness)):
         return False
-    if float(np.mean(sig.still[a:b])) < DEAD_STILL_SHARE:
+    c = counts or _counts(sig)
+    if c is None or c.still[b] - c.still[a] < DEAD_STILL_SHARE * (b - a):
         return False
-    if sig.speech is not None and float(np.max(sig.speech[a:b])) > 0:
-        return False
-    return float(np.percentile(sig.loudness[a:b], 95)) <= 0.0
+    if c.words is not None:
+        last = len(c.words) - 1
+        if c.words[min(b, last)] - c.words[min(a, last)] > 0:
+            return False
+    return bool(c.loud[b] - c.loud[a] <= DEAD_LOUD_SHARE * (b - a))
 
 
 def motion_signal(energy: FloatArray) -> FloatArray:
@@ -208,6 +233,7 @@ def candidates(sig: Signals, opt: Options, step: float = 1.0) -> list[Clip]:
         return [Clip(0.0, total, 0.0, ("whole video is shorter than one clip",))] if total > 0 else []
     lengths = sorted({opt.min_len, (opt.min_len + opt.max_len) / 2, opt.max_len})
     hook = int(round(opt.hook_len / sig.hop))
+    counts = _counts(sig)
     out: list[Clip] = []
     t = 0.0
     while t + opt.min_len <= total:
@@ -220,7 +246,7 @@ def candidates(sig: Signals, opt: Options, step: float = 1.0) -> list[Clip]:
             if not (opt.min_len <= end - start <= opt.max_len) or start < 0:
                 start, end = t, t + length
             a, b = int(start / sig.hop), int(end / sig.hop)
-            if is_dead(sig, a, b):
+            if counts is not None and is_dead(sig, a, b, counts):
                 continue
             score, reasons = _window_score(sig, a, b, hook, span=(start, end))
             # tiny preference for longer clips when scores tie

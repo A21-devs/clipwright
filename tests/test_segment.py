@@ -203,7 +203,28 @@ def test_a_quiet_stretch_with_sound_is_dead_only_below_average():
     loud = np.full(n, -0.6)
     sig = Signals(0.5, loud, still=np.ones(n, dtype=bool))
     assert is_dead(sig, 0, 60)
-    loud[30] = 0.5  # one hop above average doesn't move the 95th percentile of 60 hops
+    loud[30] = 0.5  # one hop in 60 above average is under 5%
     assert is_dead(sig, 0, 60)
     loud[30:36] = 0.5
     assert not is_dead(sig, 0, 60)
+
+
+def test_hops_without_a_still_value_are_never_dead():
+    n = 400
+    sig = Signals(0.5, np.full(n, -1.0), still=np.ones(n - 200, dtype=bool))
+    assert is_dead(sig, 100, 150)
+    assert not is_dead(sig, 300, 350)  # past the end of `still`: unknown, so not dead
+    assert not is_dead(sig, 180, 230)  # partly past it
+
+
+def test_running_counts_match_the_direct_check():
+    rng = np.random.default_rng(3)
+    n = 2000
+    still = rng.random(n) < 0.93
+    speech = np.where(rng.random(n) < 0.01, 1.0, 0.0)
+    sig = Signals(0.5, rng.normal(-0.8, 0.5, size=n), speech=speech, still=still)
+    for a, b in rng.integers(0, n, size=(300, 2)):
+        a, b = sorted((int(a), int(b)))
+        direct = (b > a and still[a:b].mean() >= 0.9 and not speech[a:b].any()
+                  and (sig.loudness[a:b] > 0).mean() <= 0.05)
+        assert is_dead(sig, a, b) == bool(direct)
