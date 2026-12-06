@@ -490,14 +490,17 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     report_path = out_dir / f"{stem}_explain.html"
     report: str | None = None
     if job.explain:
-        page = explain.build_html(sig, job.clips, cands, clips, info.path.name,
-                                  lengths=[float(r["length"]) for r in results])
+        tl = explain.timeline(sig, job.clips, cands)
+        page = explain.page(tl, clips, info.path.name, lengths=[float(r["length"]) for r in results])
         report_path.write_text(page, encoding="utf-8")
+        # what a re-timed clip's re-render needs to draw the report again (rerender_clip)
+        explain.save_timeline(tl, report_path.with_suffix(".json"))
         report = report_path.name
         log(f"wrote {report}")
     else:
         # one from an earlier --explain run would describe clips that aren't there anymore
         report_path.unlink(missing_ok=True)
+        report_path.with_suffix(".json").unlink(missing_ok=True)
 
     manifest = out_dir / "manifest.json"
     _write_manifest(manifest, {"source": str(info.path), "duration": info.duration, "platform": job.platform,
@@ -596,17 +599,40 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
     if hook:
         entry["hook"] = hook
     if moved and data.get("explain"):
-        # the --explain report shades the ranges the clips had when it was written. The new clip
-        # is already swapped in, so a report that can't be deleted mustn't stop the manifest write.
-        report = Path(data["explain"]).name
-        data["explain"] = None
-        try:
-            (out_dir / report).unlink(missing_ok=True)
-            log("removed the --explain report, it showed this clip's old range")
-        except OSError as e:
-            log(f"couldn't remove {report} ({e.strerror or e}), it still shows this clip's old range")
+        _redraw_report(out_dir, data, log)
     _write_manifest(manifest, data)
     return dict(entry)
+
+
+def _redraw_report(out_dir: Path, data: dict[str, Any], log: Log) -> None:
+    """The --explain report shades the ranges the clips had when it was written. After a clip
+    moved it's drawn again from the timeline the run saved next to it, with the manifest's ranges.
+    Without that file (a run from before it was saved, or it was deleted) the report is removed
+    instead and data["explain"] set to None. The new clip is already swapped in, so nothing here
+    may stop the manifest write."""
+    report = out_dir / Path(data["explain"]).name
+    try:
+        tl = explain.load_timeline(report.with_suffix(".json"))
+    except (OSError, ValueError):
+        pass
+    else:
+        clips = [segment.Clip(float(c["start"]), float(c["end"]), float(c.get("score", 0.0)),
+                              tuple(c.get("reasons") or ()) + (("re-timed by hand, scored for the picked range",)
+                                                               if c.get("edited") else ()))
+                 for c in data["clips"]]
+        lengths = [float(c.get("length", c["end"] - c["start"])) for c in data["clips"]]
+        try:
+            report.write_text(explain.page(tl, clips, Path(data["source"]).name, lengths), encoding="utf-8")
+            log(f"updated {report.name} with the new range")
+            return
+        except OSError as e:
+            log(f"couldn't update {report.name} ({e.strerror or e}), removing it")
+    data["explain"] = None
+    try:
+        report.unlink(missing_ok=True)
+        log("removed the --explain report, it showed this clip's old range")
+    except OSError as e:
+        log(f"couldn't remove {report.name} ({e.strerror or e}), it still shows this clip's old range")
 
 
 def clip_hook(entry: dict[str, Any]) -> str | None:
