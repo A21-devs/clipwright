@@ -383,3 +383,24 @@ def test_clip_hook():
     assert pipeline.clip_hook({"hook": "old"}) == "old"
     assert pipeline.clip_hook({"hook": "old", "copy": None}) == "old"
     assert pipeline.clip_hook({}) is None
+
+
+def test_moving_a_clip_removes_the_explain_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest = fake_run(tmp_path)  # clip 1 is 10-15
+    data = json.loads(manifest.read_text())
+    data["explain"] = "src_explain.html"
+    manifest.write_text(json.dumps(data))
+    report = tmp_path / "src_explain.html"
+    report.write_text("<html>old ranges</html>")
+    _capture_layouts(monkeypatch)
+    logs: list[str] = []
+    # a new layout over the same range: the report still matches
+    rerender_clip(manifest, 1, 10, 15, log=logs.append, layout="crop")
+    assert report.exists() and json.loads(manifest.read_text())["explain"] == "src_explain.html"
+    rerender_clip(manifest, 1, 12, 15, log=logs.append)
+    assert not report.exists()
+    assert json.loads(manifest.read_text())["explain"] is None
+    assert "removed the --explain report, it showed this clip's old range" in logs
+    # already gone: a second move doesn't complain
+    rerender_clip(manifest, 1, 13, 15, log=logs.append)
+    assert logs.count("removed the --explain report, it showed this clip's old range") == 1

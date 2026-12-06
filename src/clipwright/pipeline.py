@@ -595,6 +595,11 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
         entry["layout"] = layout
     if hook:
         entry["hook"] = hook
+    if moved and data.get("explain"):
+        # the --explain report shades the ranges the clips had when it was written
+        (out_dir / Path(data["explain"]).name).unlink(missing_ok=True)
+        data["explain"] = None
+        log("removed the --explain report, it showed this clip's old range")
     _write_manifest(manifest, data)
     return dict(entry)
 
