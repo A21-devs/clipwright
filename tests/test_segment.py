@@ -1,7 +1,9 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from clipwright.segment import Clip, Options, Signals, candidates, find_clips, motion_signal, pick
+from clipwright.segment import Clip, Options, Signals, candidates, find_clips, is_dead, motion_signal, pick
 
 
 def flat(seconds: float, hop: float = 0.5) -> np.ndarray:
@@ -153,3 +155,76 @@ def test_loudness_outranks_the_same_amount_of_motion():
     sig = Signals(0.5, loud, motion=z)
     clip = find_clips(sig, Options(count=1, min_len=30, max_len=30))[0]
     assert 90 <= clip.start <= 110
+
+
+def frozen(seconds: int = 300, hop: float = 0.5) -> Signals:
+    """A video with action in its first minute and a frozen screen after it, silent track."""
+    n = int(seconds / hop)
+    still = np.ones(n, dtype=bool)
+    still[:120] = False
+    motion = np.where(still, -0.5, 1.5)
+    return Signals(hop, np.zeros(n), motion=motion, still=still)
+
+
+def test_windows_where_nothing_happens_are_not_candidates():
+    sig = frozen()
+    opt = Options(count=6, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    assert cands and all(is_dead(sig, int(c.start / sig.hop), int(c.end / sig.hop)) is False for c in cands)
+    # a window may still reach into the frozen part as long as under 90% of it is still
+    assert max(c.end for c in cands) > 60
+    assert max(c.start for c in cands) < 60
+    clips = pick(cands, opt)
+    assert 0 < len(clips) < 6  # fewer clips, not padding
+
+
+def test_speech_or_loudness_keeps_a_still_window():
+    base = frozen()
+    n = len(base.loudness)
+    talk = np.zeros(n)
+    talk[300:340] = 2.0  # a narrated slide at 150-170s
+    loud = np.zeros(n)
+    loud[400:420] = 2.5   # a loud moment over a frozen screen at 200-210s
+    for sig, at in ((replace(base, speech=talk), 150), (replace(base, loudness=loud), 200)):
+        a = int(at / sig.hop)
+        assert not is_dead(sig, a, a + 40)
+        assert is_dead(sig, a + 80, a + 120)  # 40s later it's frozen and silent again
+
+
+def test_without_the_still_signal_nothing_is_dead():
+    sig = replace(frozen(), still=None)
+    assert not is_dead(sig, 200, 300)
+    opt = Options(count=6, min_len=20, max_len=40)
+    assert len(pick(candidates(sig, opt), opt)) == 6  # the frozen part pads it out, as before
+
+
+def test_a_quiet_stretch_with_sound_is_dead_only_below_average():
+    n = 200
+    loud = np.full(n, -0.6)
+    sig = Signals(0.5, loud, still=np.ones(n, dtype=bool))
+    assert is_dead(sig, 0, 60)
+    loud[30] = 0.5  # one hop in 60 above average is under 5%
+    assert is_dead(sig, 0, 60)
+    loud[30:36] = 0.5
+    assert not is_dead(sig, 0, 60)
+
+
+def test_hops_without_a_still_value_are_never_dead():
+    n = 400
+    sig = Signals(0.5, np.full(n, -1.0), still=np.ones(n - 200, dtype=bool))
+    assert is_dead(sig, 100, 150)
+    assert not is_dead(sig, 300, 350)  # past the end of `still`: unknown, so not dead
+    assert not is_dead(sig, 180, 230)  # partly past it
+
+
+def test_running_counts_match_the_direct_check():
+    rng = np.random.default_rng(3)
+    n = 2000
+    still = rng.random(n) < 0.93
+    speech = np.where(rng.random(n) < 0.01, 1.0, 0.0)
+    sig = Signals(0.5, rng.normal(-0.8, 0.5, size=n), speech=speech, still=still)
+    for a, b in rng.integers(0, n, size=(300, 2)):
+        a, b = sorted((int(a), int(b)))
+        direct = (b > a and still[a:b].mean() >= 0.9 and not speech[a:b].any()
+                  and (sig.loudness[a:b] > 0).mean() <= 0.05)
+        assert is_dead(sig, a, b) == bool(direct)
