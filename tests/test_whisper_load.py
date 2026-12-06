@@ -1,3 +1,4 @@
+import logging
 import sys
 import types
 from pathlib import Path
@@ -104,3 +105,41 @@ def test_load_time_does_not_include_the_download(monkeypatch: pytest.MonkeyPatch
     transcribe.transcribe(SILENCE, "small", device="cpu", log=logs.append)
     assert "downloaded whisper small in 30s" in logs
     assert "whisper ready in 1.5s" in logs
+
+
+def test_symlink_warning_is_turned_off_unless_the_user_chose(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    install(monkeypatch, cached=True, tmp_path=tmp_path)
+    constants = types.SimpleNamespace(HF_HUB_DISABLE_SYMLINKS_WARNING=False)
+    monkeypatch.setitem(sys.modules, "huggingface_hub.constants", constants)
+    monkeypatch.delenv(transcribe.SYMLINKS_WARNING, raising=False)
+    transcribe.ensure_model("tiny", print)
+    assert transcribe.os.environ[transcribe.SYMLINKS_WARNING] == "1"
+    assert constants.HF_HUB_DISABLE_SYMLINKS_WARNING is True  # already imported, so set directly too
+
+    constants.HF_HUB_DISABLE_SYMLINKS_WARNING = False
+    monkeypatch.setenv(transcribe.SYMLINKS_WARNING, "0")  # the user wants to see it
+    transcribe.ensure_model("tiny", print)
+    assert transcribe.os.environ[transcribe.SYMLINKS_WARNING] == "0"
+    assert constants.HF_HUB_DISABLE_SYMLINKS_WARNING is False
+
+
+def test_download_drops_only_the_token_notice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                              caplog: pytest.LogCaptureFixture):
+    install(monkeypatch, cached=False, tmp_path=tmp_path)
+    import faster_whisper.utils as fw_utils  # the fake from install()
+
+    http = logging.getLogger("huggingface_hub.utils._http")
+    real = fw_utils.download_model
+
+    def noisy(size: str, local_files_only: bool = False) -> str:
+        if not local_files_only:
+            http.warning("Warning: You are sending unauthenticated requests to the HF Hub. "
+                         "Please set a HF_TOKEN to enable higher rate limits and faster downloads.")
+            http.warning("Retrying in 1s [Retry 1/5].")
+        return real(size, local_files_only)
+
+    monkeypatch.setattr(fw_utils, "download_model", noisy)
+    with caplog.at_level(logging.WARNING, logger="huggingface_hub"):
+        transcribe.ensure_model("small", lambda _m: None)
+    assert [r.getMessage() for r in caplog.records] == ["Retrying in 1s [Retry 1/5]."]
+    assert http.filters == []  # removed again after the download
