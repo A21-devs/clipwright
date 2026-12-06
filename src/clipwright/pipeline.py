@@ -596,10 +596,15 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
     if hook:
         entry["hook"] = hook
     if moved and data.get("explain"):
-        # the --explain report shades the ranges the clips had when it was written
-        (out_dir / Path(data["explain"]).name).unlink(missing_ok=True)
+        # the --explain report shades the ranges the clips had when it was written. The new clip
+        # is already swapped in, so a report that can't be deleted mustn't stop the manifest write.
+        report = Path(data["explain"]).name
         data["explain"] = None
-        log("removed the --explain report, it showed this clip's old range")
+        try:
+            (out_dir / report).unlink(missing_ok=True)
+            log("removed the --explain report, it showed this clip's old range")
+        except OSError as e:
+            log(f"couldn't remove {report} ({e.strerror or e}), it still shows this clip's old range")
     _write_manifest(manifest, data)
     return dict(entry)
 
