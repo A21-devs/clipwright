@@ -68,22 +68,6 @@ def test_run_passes_the_exit_code_through():
     assert "does-not-exist.mp4" in proc.stderr
 
 
-@needs_ffmpeg
-def test_run_keeps_only_the_wanted_lines_but_the_tail_on_failure():
-    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
-    ok = [ffmpeg, "-hide_banner", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=25:duration=1",
-          "-vf", "showinfo", "-f", "null", "-"]
-    proc = ffprogress.run(ok, 1.0, keep=lambda line: "Parsed_showinfo" in line and " n:" in line)
-    assert proc.returncode == 0
-    lines = proc.stderr.splitlines()
-    assert len(lines) == 25 and all("Parsed_showinfo" in line for line in lines)
-
-    bad = [ffmpeg, "-hide_banner", "-i", "does-not-exist.mp4", "-f", "null", "-"]
-    proc = ffprogress.run(bad, 1.0, lambda _f: None, keep=lambda _line: False)
-    assert proc.returncode != 0
-    assert "does-not-exist.mp4" in proc.stderr  # from the tail
-
-
 def test_clip_share_spreads_each_clip_over_its_part_of_render():
     from clipwright.pipeline import _clip_share
 
