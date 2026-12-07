@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+New PRs add their user-facing change here, under New, Changed or Fixed.
+
+New:
+- `--explain` writes `<video>_explain.html` next to the clips: loudness, motion, speech and scene cuts on one timeline with the picked clips shaded (#139, #140). Each lane shows its min and max, and the z-score lanes a line at 0 (#214). Re-timing a clip redraws it (#202, #203)
+- `--explain` from the review page ("Explain the picks", and a "why these clips" link on the run) and the MCP `make_clips` tool, whose result has the report's path (#212, #213, #215)
+- `--keywords`: windows where the given words are said score higher, in the CLI, `serve` and the MCP server (#119, #120), with a keywords box on the review page (#189). A keyword ending in `*` matches as a prefix (#190)
+- Motion scoring: windows where a lot moves on screen score higher (#138), and scene cuts are scored against the video's own cut rate (#136)
+- Analysis cache: loudness, scene cuts, motion and whisper transcripts are reused on the next run of the same video. `--no-cache` skips it (#116, #117, #118)
+- A progress bar with a time estimate in the terminal (#130), with progress during scene detection, the audio decode, each clip's encode and the loudness passes (#125, #128, #159, #192)
+- Review page: write or rewrite a clip's title (#109, #111), change a clip's layout (#169, #170), open a clip's post text from its files row (#181), and Back/Forward between jobs (#172)
+- A release workflow that publishes to PyPI with trusted publishing (#157)
+
+Changed:
+- `--jumpcut` finds pauses over steady background noise (#146), and lengthens a clip that would end up under `--min` after its pauses are cut (#147)
+- `--layout follow` reframes on the source's scene cuts instead of panning across them (#149, #150), and `--layout speaker` cuts with the source's camera cuts (#151)
+- Covers are rendered from the source with the clip's layout, so they don't carry the burned-in caption (#105, #106, #107), and `--hook` draws the title on the cover too (#173)
+- Re-rendering a clip burns its current title in as the hook (#183)
+- Long videos are transcribed a window at a time, cut at quiet points (#178, #182), and the audio is decoded as a stream instead of held whole in memory (#158)
+- Windows where nothing moves or sounds are left out, and a run says when fewer than `-n` clips are worth keeping instead of padding with a frozen screen (#204, #205)
+- Scene cuts and motion come from one decode (#137), and a follow or speaker clip's scene cuts are moved onto their real frames in one ffmpeg run instead of one per cut (#216)
+- A run renders to temp names, so a stopped run keeps the previous clips (#162)
+- The whisper model load and its first download are logged (#127), without huggingface_hub's symlink and token notices (#201)
+
+Fixed:
+- Clips were picked from the end of the audio track when it runs on past the last frame (#193)
+- A failed single-video run printed a Python traceback instead of an error line (#194)
+- A cancelled MCP call ran to the end and held up the next one (#161)
+- Two processes (`serve` and the MCP server) could download into the same file, or edit the same run folder, at once (#163, #171)
+- `serve` could hang a thread on a client that never finished its request, and errors sent before reading the body broke the connection on Windows (#110, #179)
+- Writing a title on the review page blocked Keep/Drop and re-renders of the other clips while the AI answered (#180)
+- Review page cards were always 9:16, whatever the run's frame (#104)
+
 ## 0.3.0
 
 New:
