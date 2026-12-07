@@ -149,3 +149,43 @@ def test_loading_something_else_is_a_value_error(tmp_path):
         bad.write_text(text)
         with pytest.raises(ValueError):
             load_timeline(bad)
+
+
+def _scales(page: str) -> list[str]:
+    return re.findall(r'<text class="scale"[^>]*>([^<]*)</text>', page)
+
+
+def test_lanes_show_their_min_and_max():
+    sig = signals()  # loudness 0..3, motion -1..1, speech flat at 1
+    page = build_html(sig, Options(count=1), [Clip(100.0, 130.0, 1.5)], [], "x")
+    labels = re.findall(r'<text class="scale" x="[0-9.]+" y="([0-9.]+)">([^<]*)</text>', page)
+    # score (one point, flat), loudness, motion, speech (flat): a flat lane only gets one label,
+    # at the bottom of the lane where its line is drawn
+    bottom = [k * (70 + 14) + 66 for k in range(4)]
+    assert [(float(y), v) for y, v in labels] == [
+        (bottom[0], "1.5"),
+        (bottom[1] - 55, "3"), (bottom[1], "0"),
+        (bottom[2] - 55, "1"), (bottom[2], "-1"),
+        (bottom[3], "1"),
+    ]
+    line = re.search(r'<path class="line l3" d="M[0-9.]+,([0-9.]+)', page)
+    assert line is not None and float(line.group(1)) == bottom[3]
+
+
+def test_zero_line_only_for_z_scores_that_cross_zero():
+    n = 400
+    sig = Signals(0.5, np.linspace(-0.3, 0.4, n), speech=np.linspace(0.0, 4.0, n), motion=np.linspace(1.0, 6.0, n))
+    page = build_html(sig, Options(count=1), [Clip(10.0, 40.0, 2.0), Clip(50.0, 80.0, -0.5)], [], "x")
+    zeros = re.findall(r'<line class="zero"[^>]*y1="([0-9.]+)"', page)
+    # loudness crosses 0, motion (1..6) doesn't, and the score and speech lanes never get one
+    assert len(zeros) == 1
+    lane = 1  # loudness is the second lane
+    top = lane * (70 + 14)
+    # 0 is 0.3/0.7 of the way up from -0.3 to 0.4
+    assert float(zeros[0]) == pytest.approx(top + 70 - 4 - 0.3 / 0.7 * 62, abs=0.1)
+    assert _scales(page)[2:4] == ["0.4", "-0.3"]
+
+
+def test_scale_labels_round_and_drop_minus_zero():
+    from clipwright.explain import _value
+    assert [_value(v) for v in (1234.5, 0.123456, -0.0, -0.0001, 2.0)] == ["1234", "0.123", "0", "-0.0001", "2"]
