@@ -80,6 +80,28 @@ def test_pauses_over_a_raised_noise_floor_are_found():
         assert a == pytest.approx(want[0], abs=0.06) and b == pytest.approx(want[1], abs=0.06)
 
 
+def test_a_lone_pause_over_noise_is_found_below_ten_percent():
+    speech = np.concatenate([_tone(9), _quiet(1.5), _tone(9)])
+    pauses = dead_air(_with_noise(speech, 0.04), SR)
+    assert len(pauses) == 1
+    assert pauses[0] == pytest.approx((9.0, 10.5), abs=0.06)
+
+
+def test_scattered_quiet_windows_do_not_lower_the_background_floor():
+    # The quiet windows add up to longer than a pause, but never touch each other.
+    db = np.tile(np.array([-28.0] + [-13.0] * 19), 20)
+    assert dead_air_threshold(db) == pytest.approx(-38.0)
+
+
+def test_shorter_pause_setting_also_applies_to_the_background_detection():
+    speech = np.concatenate([_tone(3), _quiet(0.35), _tone(3)])
+    pcm = _with_noise(speech, 0.04)
+    assert dead_air(pcm, SR) == []
+    pauses = dead_air(pcm, SR, min_silence=0.2)
+    assert len(pauses) == 1
+    assert pauses[0] == pytest.approx((3.0, 3.35), abs=0.06)
+
+
 @pytest.mark.parametrize("lead_in", [0.0, 2.0, 5.0])
 def test_digital_silence_doesnt_hide_the_noise_floor(lead_in):
     # a muted intro used to make the 10th percentile the clamp, back to the fixed threshold
