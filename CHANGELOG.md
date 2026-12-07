@@ -11,7 +11,7 @@ New:
 - Motion scoring: windows where a lot moves on screen score higher (#138), and scene cuts are scored against the video's own cut rate (#136)
 - Analysis cache: loudness, scene cuts, motion and whisper transcripts are reused on the next run of the same video. `--no-cache` skips it (#116, #117, #118)
 - A progress bar with a time estimate in the terminal (#130), with progress during scene detection, the audio decode, each clip's encode and the loudness passes (#125, #128, #159, #192)
-- Review page: write or rewrite a clip's title (#109, #111), change a clip's layout (#169, #170), open a clip's post text from its files row (#181), and Back/Forward between jobs (#172)
+- Review page: ask for titles and hashtags when starting a run (#109), write or rewrite one clip's title (#111), change a clip's layout (#169, #170), open a clip's post text from its files row (#181), and Back/Forward between jobs (#172)
 - A release workflow that publishes to PyPI with trusted publishing (#157)
 
 Changed:
