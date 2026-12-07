@@ -232,6 +232,9 @@ def parse_job(body: dict[str, Any]) -> Job:
     use_cache = body.get("cache", True)
     if not isinstance(use_cache, bool):
         raise BadRequest("cache must be true or false")
+    explain = body.get("explain", False)
+    if not isinstance(explain, bool):
+        raise BadRequest("explain must be true or false")
     model = body.get("model", "small")
     if not isinstance(model, str) or not MODEL_NAME.fullmatch(model):
         raise BadRequest("model must be a whisper model name like small or large-v3")
@@ -256,6 +259,7 @@ def parse_job(body: dict[str, Any]) -> Job:
         copy_model=copy_model,
         keywords=phrases,
         cache=use_cache,
+        explain=explain,
     )
 
 

@@ -146,6 +146,8 @@ def test_parse_job_platform(video: Path):
     ({"captions": "yes"}, "captions"),
     ({"jumpcut": 1}, "jumpcut"),
     ({"cache": "no"}, "cache must be"),
+    ({"explain": "on"}, "explain must be"),
+    ({"explain": 1}, "explain must be"),
     ({"keywords": 5}, "keywords must be"),
     ({"keywords": ["clutch", 3]}, "keywords must be"),
     ({"keywords": " , !"}, "no words"),
@@ -1044,3 +1046,18 @@ def test_form_keywords_field_matches_parse_job(video: Path):
     assert parse_job({"video": str(video), "keywords": None}).keywords == []
     with pytest.raises(BadRequest, match=f"at most {MAX_KEYWORDS_TEXT}"):
         parse_job({"video": str(video), "keywords": "golden sword, " * 40})
+
+
+def test_parse_job_explain(video: Path):
+    assert parse_job({"video": str(video)}).explain is False
+    assert parse_job({"video": str(video), "explain": True}).explain is True
+    assert parse_job({"video": str(video), "explain": False}).explain is False
+
+
+def test_form_explain_checkbox_matches_parse_job():
+    import re
+    html = (Path(__file__).parents[1] / "src" / "clipwright" / "web" / "index.html").read_text(encoding="utf-8")
+    box = re.search(r'<input type="checkbox" name="explain"[^>]*>', html)
+    assert box, "no explain checkbox on the form"
+    assert "checked" not in box.group(0), "off by default, like the CLI"
+    assert 'explain: f.get("explain") === "on",' in html

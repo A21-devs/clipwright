@@ -138,6 +138,7 @@
     <label class="check"><input type="checkbox" name="captions" checked> Captions</label>
     <label class="check"><input type="checkbox" name="hook"> Hook title</label>
     <label class="check"><input type="checkbox" name="jumpcut"> Cut pauses</label>
+    <label class="check" title="also write a report of the loudness, motion, speech and scene cuts behind each pick"><input type="checkbox" name="explain"> Explain the picks</label>
     <button class="primary" type="submit">Make shorts</button>
     <!-- separate from #error so the next status poll doesn't wipe it -->
     <div class="error" id="form-error" role="alert"></div>
@@ -600,6 +601,7 @@ $("new-job").addEventListener("submit", async (ev) => {
     jumpcut: f.get("jumpcut") === "on",
     caption_style: f.get("caption_style"),
     hook: f.get("hook") === "on",
+    explain: f.get("explain") === "on",
     copy: f.get("copy") || null,
     copy_model: $("copy-model").hidden ? null : (f.get("copy_model").trim() || null),
     // a disabled input isn't in the FormData; an empty box is no keywords, same as null
