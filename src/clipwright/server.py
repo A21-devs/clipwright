@@ -695,6 +695,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Cache-Control", "no-cache")
+        if ctype == "text/html":
+            # the review page links the --explain report, which has no scripts. Any other HTML that
+            # ends up in the folder must not run scripts on this origin, where it could call the API.
+            self.send_header("Content-Security-Policy",
+                             "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
         if status == HTTPStatus.PARTIAL_CONTENT:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()

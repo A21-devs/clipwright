@@ -498,6 +498,37 @@ console.log(JSON.stringify([
     ]
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_review_page_links_the_explain_report(srv):
+    import subprocess
+    script = _page_functions(srv, "fileUrl", "explainUrl") + """
+console.log(JSON.stringify([
+  explainUrl("ab12", { explain: "my clip_explain.html" }),
+  explainUrl("ab12", { explain: null }),
+  explainUrl("ab12", {}),
+  explainUrl("ab12", { explain: "" }),
+]));"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == ["/api/jobs/ab12/files/my%20clip_explain.html", None, None, None]
+    body = request(srv, "GET", "/")[2].decode("utf-8")
+    # set on every redraw, so a report removed by a re-time hides the link on the next poll
+    assert '$("explain").hidden = !report;' in body
+
+
+def test_explain_report_is_served_sandboxed(srv, video: Path):
+    job_id = finished_job(srv, video)
+    out = video.with_name("my clip_shorts")
+    (out / "my clip_explain.html").write_text("<!doctype html><title>why</title>", encoding="utf-8")
+    status, headers, data = request(srv, "GET", f"/api/jobs/{job_id}/files/my%20clip_explain.html")
+    assert status == 200 and data.startswith(b"<!doctype html>")
+    assert headers["content-type"].startswith("text/html")
+    csp = headers["content-security-policy"]
+    assert csp.startswith("sandbox;") and "script-src" not in csp
+    # clips aren't affected
+    _, headers, _ = request(srv, "GET", f"/api/jobs/{job_id}/files/my%20clip_clip01.mp4")
+    assert "content-security-policy" not in headers
+
+
 def test_review_page_card_layouts_come_from_the_form(srv):
     import re
 

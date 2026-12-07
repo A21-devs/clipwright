@@ -77,7 +77,8 @@
   #form-error { grid-column: 1 / -1; }
   #form-error:empty, #notice:empty { display: none; }
   #notice { margin-top: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
-  #notice a { color: var(--accent); }
+  #notice a, #explain { color: var(--accent); }
+  #explain { font-size: 13px; margin-left: 8px; }
 </style>
 </head>
 <body>
@@ -151,7 +152,7 @@
   </section>
 
   <div class="summary" id="summary" hidden>
-    <strong id="summary-text"></strong>
+    <span><strong id="summary-text"></strong> <a id="explain" hidden target="_blank" rel="noopener">why these clips</a></span>
     <span class="muted" id="out-dir"></span>
   </div>
   <section class="clips" id="clips"></section>
@@ -249,11 +250,22 @@ function renderClips(job) {
   const used = m.keywords?.length ? `, keywords: ${m.keywords.join(", ")}` : "";
   $("summary-text").textContent = `${m.clips.length} clip${m.clips.length === 1 ? "" : "s"}${used}`;
   $("out-dir").textContent = job.out_dir;
+  const report = explainUrl(job.id, m);
+  $("explain").hidden = !report;
+  if (report) $("explain").href = report;
+  else $("explain").removeAttribute("href");
   // every clip of a run has the run's frame, so the cards take its shape instead of always 9:16
   const [w, h] = clipAspect(m);
   box.style.setProperty("--clip-aspect", `${w} / ${h}`);
   box.classList.toggle("wide", w > h);
   m.clips.forEach((clip, i) => box.append(clipCard(job, m, clip, i + 1)));
+}
+
+// the --explain report of a run, or null: runs without --explain, manifests from before it, and
+// reports removed because a clip was re-timed (#202) all have no "explain" file name
+function explainUrl(jobId, manifest) {
+  const name = manifest.explain;
+  return typeof name === "string" && name ? fileUrl(jobId, name) : null;
 }
 
 // [width, height] of the run's frame from render.aspect ("16:9"), 9:16 for manifests from before --aspect
