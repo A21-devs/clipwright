@@ -75,8 +75,9 @@ def refine_all(path: Path, video_stream: int, cuts: Sequence[float], fps: float,
     a cut's window scores over `threshold` (a fade, not a cut) that cut comes back unchanged.
 
     Cuts within GROUP_GAP of each other share an input that decodes straight through their
-    windows; each group is its own `-ss` input of the same ffmpeg, with a select that only scores
-    frames inside the windows.
+    windows, with a select that only scores frames inside the windows. Each group is its own `-ss`
+    input, up to MAX_INPUTS of them per ffmpeg run, so most clips are one run and a clip with
+    cuts spread over minutes is a few.
     """
     if not cuts:
         return []
