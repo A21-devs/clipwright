@@ -158,9 +158,18 @@ def _scales(page: str) -> list[str]:
 def test_lanes_show_their_min_and_max():
     sig = signals()  # loudness 0..3, motion -1..1, speech flat at 1
     page = build_html(sig, Options(count=1), [Clip(100.0, 130.0, 1.5)], [], "x")
-    labels = _scales(page)
-    # score (one point, flat), loudness, motion, speech (flat): a flat lane only gets one label
-    assert labels == ["1.5", "3", "0", "1", "-1", "1"]
+    labels = re.findall(r'<text class="scale" x="[0-9.]+" y="([0-9.]+)">([^<]*)</text>', page)
+    # score (one point, flat), loudness, motion, speech (flat): a flat lane only gets one label,
+    # at the bottom of the lane where its line is drawn
+    bottom = [k * (70 + 14) + 66 for k in range(4)]
+    assert [(float(y), v) for y, v in labels] == [
+        (bottom[0], "1.5"),
+        (bottom[1] - 55, "3"), (bottom[1], "0"),
+        (bottom[2] - 55, "1"), (bottom[2], "-1"),
+        (bottom[3], "1"),
+    ]
+    line = re.search(r'<path class="line l3" d="M[0-9.]+,([0-9.]+)', page)
+    assert line is not None and float(line.group(1)) == bottom[3]
 
 
 def test_zero_line_only_for_z_scores_that_cross_zero():

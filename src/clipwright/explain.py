@@ -128,9 +128,10 @@ def _scale(values: FloatArray, y0: float, zero_line: bool) -> list[str]:
     # right-aligned just left of the plot: inside it they'd sit on the line, which is at the
     # bottom at the lane's minimum
     x = LABEL_W - 4
-    out.append(f'<text class="scale" x="{x}" y="{y0 + 11}">{_value(hi)}</text>')
     if hi - lo > 1e-9:
-        out.append(f'<text class="scale" x="{x}" y="{y0 + LANE_H - 4}">{_value(lo)}</text>')
+        out.append(f'<text class="scale" x="{x}" y="{y0 + 11}">{_value(hi)}</text>')
+    # a flat lane's line is drawn at the bottom, so its one value goes there too
+    out.append(f'<text class="scale" x="{x}" y="{y0 + LANE_H - 4}">{_value(lo)}</text>')
     return out
 
 
