@@ -203,8 +203,8 @@ claude mcp add clipwright -- clipwright mcp
 ```
 
 `clipwright mcp` is an MCP server over stdio, so Claude Code, Claude Desktop and other MCP clients can run it. Tools:
-- `make_clips(video, count, platform, layout, captions, jumpcut, model, out, downloads, aspect, pick, caption_style, hook)` runs a job on a local file or a link and returns the clips, with progress notifications while it works
-- `list_clips(manifest)` reads a finished run
+- `make_clips(video, count, platform, layout, captions, jumpcut, model, out, downloads, aspect, pick, caption_style, hook, keywords, cache, explain)` runs a job on a local file or a link and returns the clips, with progress notifications while it works. With `explain` the result's `explain` is the path of the report
+- `list_clips(manifest)` reads a finished run, including the `explain` report's path if it has one
 - `rerender_clip(manifest, n, start, end, layout)` redoes one clip with a new range or layout
 
 Same limits as the review page.
