@@ -137,7 +137,7 @@ The file is tied to the video's size and modification time: re-export or trim th
 
 ## Why these clips?
 
-`--explain` writes `talk_explain.html` next to the clips: loudness, motion, speech and the scene cuts on one timeline, with the score of the best clip starting at each second above them and the picked clips shaded across all of it. It's one file with no scripts, so it opens straight from disk. Handy when a clip you expected isn't there, or a silent gameplay recording picks something odd. A run without `--explain` removes an old report from the same folder so it can't describe clips that were replaced.
+`--explain` writes `talk_explain.html` next to the clips: loudness, motion, speech and the scene cuts on one timeline, with the score of the best clip starting at each second above them and the picked clips shaded across all of it. It's one file with no scripts, so it opens straight from disk. Handy when a clip you expected isn't there, or a silent gameplay recording picks something odd. A run without `--explain` removes an old report from the same folder so it can't describe clips that were replaced. On the review page (`clipwright serve`) the same report is the "Explain the picks" checkbox (`"explain": true` in the API), and a run that has one shows a "why these clips" link next to the clip count.
 
 ## Let an AI help pick the clips (optional)
 
