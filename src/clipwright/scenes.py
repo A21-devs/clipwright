@@ -6,6 +6,7 @@ cuts and the whole video's motion (motion.py) out of that same decode.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections.abc import Sequence
@@ -50,6 +51,9 @@ def parse_scores(stderr: str, threshold: float) -> list[float]:
 # decodes from the keyframe before it (up to several seconds of frames), decoding through a
 # gap at 192 px wide costs about 25 ms per second of 1080p video.
 GROUP_GAP = 5.0
+# inputs (groups) per ffmpeg run. A clip with cuts spread over minutes is a few runs instead of
+# one ffmpeg decoding dozens of inputs at once (48 took 2.1 GB and 1700 threads).
+MAX_INPUTS = 8
 
 
 def refine(path: Path, video_stream: int, at: float, fps: float, span: float = 1.0 / FPS,
@@ -60,7 +64,8 @@ def refine(path: Path, video_stream: int, at: float, fps: float, span: float = 1
 
 def refine_all(path: Path, video_stream: int, cuts: Sequence[float], fps: float, span: float = 1.0 / FPS,
                threshold: float = THRESHOLD) -> list[float]:
-    """Cuts `scan` found, each moved to the real frame, in the same order. One ffmpeg run.
+    """Cuts `scan` found, each moved to the real frame, in the same order. One ffmpeg run for up
+    to MAX_INPUTS groups of cuts (see below).
 
     `scan` looks at a FPS copy, so its times sit on a 1/FPS grid and can be off by half a step
     either way. This scores every source frame within `span` of each cut and returns the time
@@ -82,6 +87,20 @@ def refine_all(path: Path, video_stream: int, cuts: Sequence[float], fps: float,
             groups[-1].append(k)
         else:
             groups.append([k])
+    out = list(cuts)
+    for b in range(0, len(groups), MAX_INPUTS):
+        _refine_groups(path, video_stream, cuts, windows, groups[b:b + MAX_INPUTS], fps, threshold, out)
+    return out
+
+
+def _refine_groups(path: Path, video_stream: int, cuts: Sequence[float], windows: list[tuple[float, float]],
+                   groups: list[list[int]], fps: float, threshold: float, out: list[float]) -> None:
+    """refine_all for some of the groups, one ffmpeg with an input per group. Fills in `out`."""
+    # ffmpeg decodes all inputs at once, each with a frame-threaded decoder of about as many
+    # threads as cores by default. Splitting the cores between them keeps 8 inputs at a third of
+    # the memory (134 MB instead of 371 MB on a 1940x1226 recording) at the same speed. One input
+    # keeps ffmpeg's own choice, which uses less memory than asking for every core.
+    threads = ["-threads", str(max(1, (os.cpu_count() or 4) // len(groups)))] if len(groups) > 1 else []
     cmd = [require("ffmpeg"), "-hide_banner", "-nostats", "-nostdin"]
     chains: list[str] = []
     starts: list[float] = []
@@ -89,7 +108,7 @@ def refine_all(path: Path, video_stream: int, cuts: Sequence[float], fps: float,
         lo = windows[members[0]][0]
         hi = max(windows[k][1] for k in members)
         starts.append(lo)
-        cmd += ["-ss", f"{lo:.3f}", "-t", f"{hi - lo:.3f}", "-i", str(path)]
+        cmd += [*threads, "-ss", f"{lo:.3f}", "-t", f"{hi - lo:.3f}", "-i", str(path)]
         inside = "+".join(f"gte(t,{windows[k][0] - lo:.3f})*lt(t,{windows[k][1] - lo:.3f})" for k in members)
         chains.append(f"[{g}:{video_stream}]scale=192:-2,select='gte(scene,0)*({inside})',"
                       f"metadata@g{g}=mode=print:key=lavfi.scene_score[s{g}]")
@@ -98,8 +117,7 @@ def refine_all(path: Path, video_stream: int, cuts: Sequence[float], fps: float,
         cmd += ["-map", f"[s{g}]", "-f", "null", "-"]
     proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     if proc.returncode != 0:
-        return list(cuts)
-    out = list(cuts)
+        return  # these cuts keep their times
     for g, members in enumerate(groups):
         # back on the source's clock, from the time since this input's seek
         scores = [(starts[g] + t, v) for t, v in frame_scores(proc.stderr, f"metadata@g{g} ")]
@@ -108,7 +126,6 @@ def refine_all(path: Path, video_stream: int, cuts: Sequence[float], fps: float,
             # what a seek to lo with -t 2*span would have decoded
             mine = [(t, v) for t, v in scores if lo - 1e-6 <= t < hi - 1e-6]
             out[k] = _between_frames(mine, cuts[k], fps, threshold)
-    return out
 
 
 def _between_frames(scores: list[tuple[float, float]], at: float, fps: float, threshold: float) -> float:

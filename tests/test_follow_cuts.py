@@ -179,7 +179,16 @@ def test_refine_all_matches_one_at_a_time(tmp_path: Path, monkeypatch: pytest.Mo
     together = scenes.refine_all(src, 0, asked, 30.0)
     assert together == one
     assert len(runs) == 1 and runs[0].count("-i") == 3  # 0-3 s, 15 s, 27 s
+    assert runs[0].count("-threads") == 3  # the cores are split between the inputs
+    # more groups than MAX_INPUTS: more runs, same answers
+    runs.clear()
+    monkeypatch.setattr(scenes, "MAX_INPUTS", 2)
+    assert scenes.refine_all(src, 0, asked, 30.0) == one
+    assert [cmd.count("-i") for cmd in runs] == [2, 1]
     assert together[-1] == 7.6  # no cut there, unchanged
+    runs.clear()
+    scenes.refine_all(src, 0, [found[0]], 30.0)
+    assert "-threads" not in runs[0]  # one input keeps ffmpeg's own thread count
     for got, c in zip(together, [real[5], real[0], real[1], real[2], real[9]], strict=False):
         assert got == pytest.approx(round(c * 30) / 30 - 1 / 60, abs=0.002)
 
