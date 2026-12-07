@@ -37,6 +37,8 @@ WIDTH = 1000          # SVG user units, the page scales it to the window
 LANE_H = 70
 GAP = 14
 LABEL_W = 120
+# lanes whose values are z-scores get a line at 0, the video's average
+ZSCORE_LANES = frozenset({"loudness", "motion"})
 
 
 @dataclass(frozen=True)
@@ -73,13 +75,26 @@ def _x(t: float, duration: float) -> float:
     return LABEL_W + (WIDTH - LABEL_W) * (t / duration if duration > 0 else 0.0)
 
 
-def _path(values: FloatArray, step: float, duration: float, y0: float) -> str:
-    """SVG path for a lane: scaled to the lane's own range, gaps (NaN) break the line."""
+def _span(values: FloatArray) -> tuple[float, float] | None:
+    """A lane's (min, max) over its finite values, None when it has none."""
     finite = values[np.isfinite(values)]
     if len(finite) == 0:
-        return ""
-    lo, hi = float(finite.min()), float(finite.max())
+        return None
+    return float(finite.min()), float(finite.max())
+
+
+def _y(v: float, lo: float, hi: float, y0: float) -> float:
+    """Where value v sits in a lane scaled to lo..hi. A flat lane sits at the bottom."""
     span = hi - lo if hi - lo > 1e-9 else 1.0
+    return y0 + LANE_H - 4 - (v - lo) / span * (LANE_H - 8)
+
+
+def _path(values: FloatArray, step: float, duration: float, y0: float) -> str:
+    """SVG path for a lane: scaled to the lane's own range, gaps (NaN) break the line."""
+    span = _span(values)
+    if span is None:
+        return ""
+    lo, hi = span
     parts: list[str] = []
     pen_up = True
     for i, v in enumerate(values):
@@ -87,10 +102,36 @@ def _path(values: FloatArray, step: float, duration: float, y0: float) -> str:
             pen_up = True
             continue
         x = _x(i * step, duration)
-        y = y0 + LANE_H - 4 - (float(v) - lo) / span * (LANE_H - 8)
-        parts.append(f"{'M' if pen_up else 'L'}{x:.1f},{y:.1f}")
+        parts.append(f"{'M' if pen_up else 'L'}{x:.1f},{_y(float(v), lo, hi, y0):.1f}")
         pen_up = False
     return " ".join(parts)
+
+
+def _value(v: float) -> str:
+    """A lane's min or max for its label: 3 significant digits (whole numbers from 100 up, never
+    1e+03), no -0."""
+    text = f"{v:.0f}" if abs(v) >= 100 else f"{v:.3g}"
+    return "0" if text in ("-0", "0") else text
+
+
+def _scale(values: FloatArray, y0: float, zero_line: bool) -> list[str]:
+    """SVG for a lane's scale: its max next to the top of the plot and its min next to the bottom,
+    and for z-scores a faint line at 0 (the video's average) when 0 is inside the range."""
+    span = _span(values)
+    if span is None:
+        return []
+    lo, hi = span
+    out: list[str] = []
+    if zero_line and lo < 0 < hi:
+        y = _y(0.0, lo, hi, y0)
+        out.append(f'<line class="zero" x1="{LABEL_W}" x2="{WIDTH}" y1="{y:.1f}" y2="{y:.1f}"/>')
+    # right-aligned just left of the plot: inside it they'd sit on the line, which is at the
+    # bottom at the lane's minimum
+    x = LABEL_W - 4
+    out.append(f'<text class="scale" x="{x}" y="{y0 + 11}">{_value(hi)}</text>')
+    if hi - lo > 1e-9:
+        out.append(f'<text class="scale" x="{x}" y="{y0 + LANE_H - 4}">{_value(lo)}</text>')
+    return out
 
 
 def _clock(t: float) -> str:
@@ -211,7 +252,9 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
                    f'score {c.score:.2f}</title></rect>')
         svg.append(f'<text class="num" x="{(x0 + x1) / 2:.1f}" y="{height - 34}">{n}</text>')
     for i, lane in enumerate(rows):
-        d = _path(lane.values, lane.hop, duration, i * (LANE_H + GAP))
+        y0 = i * (LANE_H + GAP)
+        svg.extend(_scale(lane.values, y0, lane.name in ZSCORE_LANES))
+        d = _path(lane.values, lane.hop, duration, y0)
         if d:
             svg.append(f'<path class="line l{i}" d="{d}"/>')
     y0 = len(rows) * (LANE_H + GAP)
@@ -261,7 +304,9 @@ svg {{ width: 100%; height: auto; display: block; }}
 .lane {{ fill: var(--lane); }}
 .pick {{ fill: var(--pick); }}
 .name {{ fill: var(--fg); font-size: 13px; font-weight: 600; }}
-.note, .tick {{ fill: var(--muted); font-size: 10px; }}
+.note, .tick, .scale {{ fill: var(--muted); font-size: 10px; }}
+.scale {{ font-variant-numeric: tabular-nums; text-anchor: end; }}
+.zero {{ stroke: var(--muted); stroke-width: .6; stroke-dasharray: 3 3; opacity: .6; }}
 .num {{ fill: var(--fg); font-size: 12px; font-weight: 700; text-anchor: middle; }}
 .line {{ fill: none; stroke-width: 1.2; }}
 .l0 {{ stroke: var(--l0); stroke-width: 1.6; }} .l1 {{ stroke: var(--l1); }}
