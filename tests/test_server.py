@@ -524,6 +524,10 @@ def test_explain_report_is_served_sandboxed(srv, video: Path):
     assert headers["content-type"].startswith("text/html")
     csp = headers["content-security-policy"]
     assert csp.startswith("sandbox;") and "script-src" not in csp
+    # an SVG opened on its own runs scripts too
+    (out / "x.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>', encoding="utf-8")
+    _, headers, _ = request(srv, "GET", f"/api/jobs/{job_id}/files/x.svg")
+    assert headers["content-security-policy"].startswith("sandbox;")
     # clips aren't affected
     _, headers, _ = request(srv, "GET", f"/api/jobs/{job_id}/files/my%20clip_clip01.mp4")
     assert "content-security-policy" not in headers

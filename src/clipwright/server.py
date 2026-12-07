@@ -71,6 +71,8 @@ SAVE_WAIT = 60.0
 MODEL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 # ollama tags (qwen2.5:7b) and OpenAI-style ids (org/model) are wider than whisper names
 COPY_MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
+# what a browser opens from a run folder as a document that can run scripts
+DOCUMENT_TYPES = frozenset({"text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml"})
 
 
 class BadRequest(ValueError):
@@ -695,9 +697,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Cache-Control", "no-cache")
-        if ctype == "text/html":
-            # the review page links the --explain report, which has no scripts. Any other HTML that
-            # ends up in the folder must not run scripts on this origin, where it could call the API.
+        if ctype in DOCUMENT_TYPES:
+            # the review page links the --explain report, which has no scripts. Any other HTML (or
+            # SVG, XHTML, XML) that ends up in the folder must not run scripts on this origin, where
+            # it could call the API.
             self.send_header("Content-Security-Policy",
                              "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
         if status == HTTPStatus.PARTIAL_CONTENT:
