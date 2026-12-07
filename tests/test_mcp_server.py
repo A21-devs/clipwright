@@ -553,3 +553,39 @@ def test_progress_checks_for_cancellation_before_reporting():
     with pytest.raises(Cancelled):
         progress("unknown stage", 0.5)  # checked even when nothing would be sent
     assert len(sent) == 1
+
+
+def test_make_clips_passes_explain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("mcp")
+    from clipwright.mcp_server import build_server
+
+    video = tmp_path / "talk.mp4"
+    video.write_bytes(b"stand-in")
+    jobs: list[pipeline.Job] = []
+    fake_run = _fake_run(tmp_path)
+    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None: jobs.append(job) or fake_run(job))
+    make_clips(str(video))
+    make_clips(str(video), explain=True)
+    assert [j.explain for j in jobs] == [False, True]
+    schema = {t.name: t for t in asyncio.run(build_server().list_tools())}["make_clips"].input_schema
+    assert schema["properties"]["explain"]["default"] is False
+
+
+def test_list_clips_has_the_explain_report(tmp_path: Path):
+    m = _manifest(tmp_path / "talk_shorts")
+    assert list_clips(str(m))["explain"] is None  # manifests from before --explain
+    data = json.loads(m.read_text(encoding="utf-8"))
+    data["explain"] = "talk_explain.html"
+    m.write_text(json.dumps(data), encoding="utf-8")
+    # named in the manifest but not there (removed by hand): no path to a missing file
+    assert list_clips(str(m))["explain"] is None
+    (m.parent / "talk_explain.html").write_text("<!doctype html>", encoding="utf-8")
+    assert list_clips(str(m))["explain"] == str(m.parent.resolve() / "talk_explain.html")
+    # only ever a file in the run folder
+    (tmp_path / "elsewhere.html").write_text("x", encoding="utf-8")
+    data["explain"] = "../elsewhere.html"
+    m.write_text(json.dumps(data), encoding="utf-8")
+    assert list_clips(str(m))["explain"] is None
+    data["explain"] = None
+    m.write_text(json.dumps(data), encoding="utf-8")
+    assert list_clips(str(m))["explain"] is None

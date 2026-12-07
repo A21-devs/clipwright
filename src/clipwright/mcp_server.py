@@ -115,15 +115,16 @@ class RunProgress:
 def make_clips(video: str, count: int = 6, platform: str | None = None, layout: str = "blur",
                captions: bool = True, jumpcut: bool = False, model: str = "small", aspect: str | None = None,
                pick: str | None = None, caption_style: str = "bold", hook: bool = False,
-               keywords: str | None = None, cache: bool = True, out: str | None = None,
+               keywords: str | None = None, cache: bool = True, explain: bool = False, out: str | None = None,
                downloads: str | None = None, report: Report | None = None,
                check: Check | None = None) -> dict[str, Any]:
     """Cuts a video into vertical shorts and returns where they are plus each clip's range,
     score and files. `video` is a local file or a link (YouTube, Twitch, ...), which is downloaded
     into `downloads` (default: Videos/clipwright) with its subtitles first. Blocks until the run is
-    done (minutes for a long video) and reports progress while it runs."""
+    done (minutes for a long video) and reports progress while it runs. `explain` also writes an
+    HTML report of the signals behind the picks, its path is in the result as `explain`."""
     body: dict[str, Any] = {"video": video, "count": count, "layout": layout, "captions": captions,
-                            "jumpcut": jumpcut, "model": model, "cache": cache}
+                            "jumpcut": jumpcut, "model": model, "cache": cache, "explain": explain}
     if platform is not None:
         body["platform"] = platform
     if aspect is not None:
@@ -196,6 +197,12 @@ def list_clips(manifest: str) -> dict[str, Any]:
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise ToolError(f"{path} isn't a clipwright manifest ({e})") from None
     folder = path.parent.resolve()
+    # the --explain report, if the run wrote one and it's still there (a re-time can remove it)
+    # (a file name next to the manifest, like pipeline's rerender reads it)
+    report = data.get("explain")
+    explain = folder / Path(report).name if isinstance(report, str) and report else None
+    if explain is not None and not explain.is_file():
+        explain = None
     run_layout = (data.get("render") or {}).get("layout", "blur")
     out = []
     for n, c in enumerate(clips, 1):
@@ -214,7 +221,7 @@ def list_clips(manifest: str) -> dict[str, Any]:
             "keep": c.get("keep"),
         })
     return {"manifest": str(path.resolve()), "source": data.get("source"), "platform": data.get("platform"),
-            "clips": out}
+            "explain": str(explain) if explain else None, "clips": out}
 
 
 def _clip(path: Path, n: int) -> dict[str, Any]:
@@ -303,11 +310,12 @@ def _make_clips_tool() -> Callable[..., dict[str, Any]]:
              captions: bool = True, jumpcut: bool = False, model: str = "small",
              out: str | None = None, downloads: str | None = None, aspect: str | None = None,
              pick: str | None = None, caption_style: str = "bold", hook: bool = False,
-             keywords: str | None = None, cache: bool = True, ctx: Context | None = None) -> dict[str, Any]:
+             keywords: str | None = None, cache: bool = True, explain: bool = False,
+             ctx: Context | None = None) -> dict[str, Any]:
         return make_clips(video, count=count, platform=platform, layout=layout, captions=captions,
                           jumpcut=jumpcut, model=model, out=out, downloads=downloads, aspect=aspect, pick=pick,
                           caption_style=caption_style, hook=hook, keywords=keywords, cache=cache,
-                          report=_reporter(ctx), check=_canceller(ctx))
+                          explain=explain, report=_reporter(ctx), check=_canceller(ctx))
 
     tool.__annotations__["ctx"] = Context | None
     return tool
