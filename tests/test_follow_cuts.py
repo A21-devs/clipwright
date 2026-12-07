@@ -142,3 +142,65 @@ def test_refine_uses_the_real_frame_times_on_variable_frame_rate(tmp_path: Path)
                     "-an", "-c:v", "libx264", "-preset", "ultrafast", str(src)], check=True)
     exact = scenes.refine(src, 0, 5.0, fps=20.0)
     assert 5.0 < exact < 301 / 60  # between frame 300 (old shot) and 301 (new shot)
+
+
+def _many_cuts_video(path: Path, period: float = 3.0, seconds: int = 40, fps: int = 30) -> list[float]:
+    """1280x720 switching between bars and a brown frame every `period` seconds, one frame before
+    the 5 fps grid (half a frame of slack in the offset, so rounding can't push it to the next).
+    Returns the first frame of each new shot."""
+    graph = (f"[0:v]format=yuv420p[a];[1:v]format=yuv420p[b];"
+             f"[a][b]blend=all_expr='if(lt(mod(T+{1.5 / fps:.4f},{2 * period}),{period}),A,B)'")
+    subprocess.run(["ffmpeg", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", f"testsrc2=s=1280x720:r={fps}:d={seconds}",
+                    "-f", "lavfi", "-i", f"color=c=0x604020:s=1280x720:r={fps}:d={seconds}",
+                    "-filter_complex", graph, "-c:v", "libx264", "-preset", "ultrafast", "-g", "250",
+                    str(path)], check=True)
+    return [k * period - 1 / fps for k in range(1, int(seconds / period))]
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_refine_all_matches_one_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    src = tmp_path / "cuts.mp4"
+    real = _many_cuts_video(src)
+    # on the scan's 0.2 s grid like scan returns them, out of order, two far enough apart to get
+    # their own input (GROUP_GAP), and one where nothing happens
+    found = [round(c * 5) / 5 for c in real]
+    asked = [found[5], found[0], found[1], found[2], found[9], 7.6]
+    one = [scenes.refine_all(src, 0, [c], 30.0)[0] for c in asked]
+    runs: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy(cmd, *a, **k):
+        runs.append(cmd)
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr(scenes.subprocess, "run", spy)
+    together = scenes.refine_all(src, 0, asked, 30.0)
+    assert together == one
+    assert len(runs) == 1 and runs[0].count("-i") == 3  # 0-3 s, 15 s, 27 s
+    assert runs[0].count("-threads") == 3  # the cores are split between the inputs
+    # more groups than MAX_INPUTS: more runs, same answers
+    runs.clear()
+    monkeypatch.setattr(scenes, "MAX_INPUTS", 2)
+    assert scenes.refine_all(src, 0, asked, 30.0) == one
+    assert [cmd.count("-i") for cmd in runs] == [2, 1]
+    assert together[-1] == 7.6  # no cut there, unchanged
+    runs.clear()
+    scenes.refine_all(src, 0, [found[0]], 30.0)
+    assert "-threads" not in runs[0]  # one input keeps ffmpeg's own thread count
+    for got, c in zip(together, [real[5], real[0], real[1], real[2], real[9]], strict=False):
+        assert got == pytest.approx(round(c * 30) / 30 - 1 / 60, abs=0.002)
+
+
+def test_refine_all_with_no_cuts_runs_nothing(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(scenes.subprocess, "run", lambda *a, **k: pytest.fail("should not run ffmpeg"))
+    assert scenes.refine_all(Path("x.mp4"), 0, [], 30.0) == []
+
+
+def test_refine_all_keeps_the_times_when_ffmpeg_fails(tmp_path: Path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    src = tmp_path / "broken.mp4"
+    src.write_bytes(b"not a video")
+    assert scenes.refine_all(src, 0, [1.0, 9.0], 30.0) == [1.0, 9.0]

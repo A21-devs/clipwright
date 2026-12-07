@@ -242,7 +242,7 @@ def clip_cuts(cuts: Sequence[float], start: float, end: float) -> list[float]:
 def exact_clip_cuts(info: MediaInfo, cuts: Sequence[float], start: float, end: float) -> list[float]:
     """clip_cuts with each cut moved to its real frame first. The analysis found them on a 5 fps
     copy, and a crop step has to change with the picture, not up to 0.1 s away from it."""
-    exact = [scenes.refine(info.path, info.video_stream, c, info.fps) for c in cuts if start < c < end]
+    exact = scenes.refine_all(info.path, info.video_stream, [c for c in cuts if start < c < end], info.fps)
     return clip_cuts(exact, start, end)
 
 
