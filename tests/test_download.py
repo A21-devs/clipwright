@@ -112,3 +112,30 @@ def test_known_warnings_are_shortened_and_shown_once(tmp_path: Path):
     logger.error("ERROR: this is raised as DownloadError too")
     assert lines == [f"yt-dlp: {download.KNOWN_WARNINGS['No supported JavaScript runtime']}",
                      "yt-dlp: something new"]
+
+
+def test_lock_name_is_per_video_when_ytdlp_knows_the_id():
+    pytest.importorskip("yt_dlp")
+    same = {download.lock_name(u) for u in ("https://youtu.be/dQw4w9WgXcQ",
+                                            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10",
+                                            "https://www.youtube.com/shorts/dQw4w9WgXcQ")}
+    assert same == {".clipwright-download-Youtube-dQw4w9WgXcQ.lock"}
+    twitch = download.lock_name("https://www.twitch.tv/videos/123456789")
+    assert twitch == ".clipwright-download-TwitchVod-123456789.lock"
+    assert download.lock_name("https://www.youtube.com/watch?v=aaaaaaaaaaa") not in same
+    # no id before downloading: the whole folder, like before
+    assert download.lock_name("https://example.com/a.mp4") == download.LOCK_NAME
+
+
+def test_lock_name_keeps_odd_ids_apart(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(download, "video_key", lambda u: "Site-" + u)
+    a, b = download.lock_name("a/b"), download.lock_name("a:b")
+    assert a != b and a.startswith(".clipwright-download-Site-a_b-") and a.endswith(".lock")
+    monkeypatch.setattr(download, "video_key", lambda u: None)
+    assert download.lock_name("anything") == download.LOCK_NAME
+
+
+def test_video_key_without_ytdlp(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(sys.modules, "yt_dlp", None)
+    monkeypatch.setitem(sys.modules, "yt_dlp.extractor", None)
+    assert download.video_key("https://youtu.be/dQw4w9WgXcQ") is None
