@@ -459,6 +459,20 @@ def _remove_temp_clips(out_dir: Path, stem: str) -> None:
                 f.unlink(missing_ok=True)
 
 
+def _clear_leftovers(out_dir: Path, stem: str, log: Log, check: Callable[[], None] | None = None) -> None:
+    """_remove_temp_clips for the temp files of a run that was killed before it could clean up,
+    under the folder's edit lock. A re-render (review page trim, MCP rerender_clip) writes the same
+    <base>.tmp.* names while it holds that lock. Deleting them under it loses the clip: on Linux
+    all of them, on Windows the .tmp.ass and .tmp.srt (only the .tmp.mp4 is held open by ffmpeg).
+    So this waits for a re-render in progress to finish first. check is called while waiting and
+    may raise to give up (a cancelled MCP call)."""
+    def waiting() -> None:
+        log(f"waiting for a re-render in {out_dir.name} to finish")
+
+    with folderlock.hold(out_dir / EDIT_LOCK, on_wait=waiting, check=check):
+        _remove_temp_clips(out_dir, stem)
+
+
 def _swap_in(out_dir: Path, bases: list[str]) -> None:
     """Moves each <base>.tmp<ext> over <base><ext>. An <ext> the new clip doesn't have (no words
     for an .srt, no title for a .txt) is deleted, the old one belongs to a different clip."""
@@ -511,7 +525,7 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     out_dir = job.out_dir or info.path.with_name(f"{info.path.stem}_shorts")
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = info.path.stem
-    _remove_temp_clips(out_dir, stem)  # from a run that was killed before it could clean up
+    _clear_leftovers(out_dir, stem, log, check=lambda: progress("render", 0.0))
     words_file = None
     if words:
         words_file = f"{stem}_words.json"
