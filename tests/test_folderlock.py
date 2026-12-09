@@ -19,9 +19,10 @@ CHILD = textwrap.dedent("""
     from clipwright import download
 
     folder, log, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+    url = sys.argv[4] if len(sys.argv) > 4 else "https://example.com/v"
 
     def fake_ytdlp(url, folder, log_, on_progress, subtitles):
-        video = folder / "Talk [abc].mp4"
+        video = folder / f"Talk [{url.rsplit('=', 1)[-1] if '=' in url else 'abc'}].mp4"
         with open(log, "a") as f:
             f.write(f"{name} in {time.time()} {'reuse' if video.exists() else 'fetch'}\\n")
         if not video.exists():
@@ -35,8 +36,10 @@ CHILD = textwrap.dedent("""
 
     download.available = lambda: True
     download._download = fake_ytdlp
+    # what yt-dlp's extractors say for these links, without needing yt-dlp installed
+    download.video_key = lambda u: "Youtube-" + u.rsplit("=", 1)[-1] if "=" in u else None
     waited = []
-    download.download("https://example.com/v", folder, log=lambda m: None, on_wait=lambda: waited.append(1))
+    download.download(url, folder, log=lambda m: None, on_wait=lambda: waited.append(1))
     with open(log, "a") as f:
         f.write(f"{name} waited {len(waited)}\\n")
 """)
@@ -59,6 +62,33 @@ def test_two_processes_download_into_one_folder_one_at_a_time(tmp_path: Path):
     assert sorted(waited.values()) == [0, 1]
     assert not (folder / ".clipwright-download.lock").exists()
     assert sorted(p.name for p in folder.iterdir()) == ["Talk [abc].mp4"]
+
+
+def _run_two(tmp_path: Path, urls: tuple[str, str]) -> tuple[list[tuple[float, str, str]], dict[str, int]]:
+    folder, log = tmp_path / "downloads", tmp_path / "log.txt"
+    folder.mkdir()
+    procs = [subprocess.Popen([sys.executable, "-c", CHILD, str(folder), str(log), name, url])
+             for name, url in zip(("a", "b"), urls, strict=True)]
+    for p in procs:
+        assert p.wait(timeout=60) == 0
+    lines = [line.split() for line in log.read_text().splitlines()]
+    events = sorted((float(t), who, what) for who, what, t, *_ in (ln for ln in lines if ln[1] in ("in", "out")))
+    waited = {ln[0]: int(ln[2]) for ln in lines if ln[1] == "waited"}
+    assert not [p.name for p in folder.iterdir() if p.suffix == ".lock"]
+    return events, waited
+
+
+def test_two_links_to_one_video_take_turns(tmp_path: Path):
+    events, waited = _run_two(tmp_path, ("https://m.youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=abc"))
+    assert [what for _, _, what in events] == ["in", "out", "in", "out"]
+    assert sorted(waited.values()) == [0, 1]
+
+
+def test_two_different_videos_download_at_once(tmp_path: Path):
+    events, waited = _run_two(tmp_path, ("https://www.youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=xyz"))
+    # each fake download takes 1s, so both being inside at the same time shows they overlapped
+    assert [what for _, _, what in events][:2] == ["in", "in"]
+    assert waited == {"a": 0, "b": 0}
 
 
 def test_lock_file_is_removed_after_an_error(tmp_path: Path):

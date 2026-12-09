@@ -166,7 +166,7 @@ def _fetch(job: pipeline.Job, folder: Path, log: pipeline.Log, progress: RunProg
     lang = (job.language or "en") if job.captions else None
     path = download.download(job.url, folder, log=log, on_progress=lambda f: progress("download", f),
                              subtitles=lang, check=progress.check,
-                             on_wait=lambda: progress.note(f"waiting for another download into {folder}"))
+                             on_wait=lambda: progress.note(f"waiting for another download of this video into {folder}"))
     progress("download", 1.0)
     return replace(job, source=path, out_dir=job.out_dir or path.with_name(f"{path.stem}_shorts"),
                    srt=sidecar(path) if job.captions else None)

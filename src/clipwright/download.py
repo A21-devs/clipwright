@@ -5,13 +5,14 @@ Anything yt-dlp supports works: YouTube, Twitch VODs, Kick, X, and so on. The fi
 skips the download. The modification time is left as the download time (not the upload date),
 so the analysis cache still matches on the second run.
 
-Only one download runs per folder at a time, across processes (`serve` and `clipwright mcp` both
-use Videos/clipwright): two of the same video would write the same `.part` file. The second one
-waits, and yt-dlp then finds the finished file.
+Two downloads of the same video into one folder take turns, across processes (`serve` and
+`clipwright mcp` both use Videos/clipwright): they would write the same `.part` file. The second
+one waits, and yt-dlp then finds the finished file. Different videos download at the same time.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -107,7 +108,39 @@ def options(folder: Path, log: Log, on_progress: Fraction | None, subtitles: str
     return opts
 
 
+# for a link whose video yt-dlp can't name without downloading (a direct file on some site)
 LOCK_NAME = ".clipwright-download.lock"
+
+
+def video_key(url: str) -> str | None:
+    """`<extractor>-<id>` for the video at url, without a network request, or None when yt-dlp
+    can't tell (no extractor claims it but the generic one, or yt-dlp isn't importable).
+
+    It's the extractor's own URL pattern, so youtu.be/x, youtube.com/watch?v=x&t=10 and
+    youtube.com/shorts/x all give Youtube-x, the same id that goes in the file name."""
+    try:
+        from yt_dlp.extractor import gen_extractor_classes
+    except ImportError:
+        return None
+    for ie in gen_extractor_classes():
+        if ie.ie_key() == "Generic":
+            continue  # it takes anything, and its id is a guess from the url
+        if ie.suitable(url):
+            vid = ie.get_temp_id(url)
+            return f"{ie.ie_key()}-{vid}" if vid else None
+    return None
+
+
+def lock_name(url: str) -> str:
+    """The lock file for a download of url: one per video, or one for the whole folder when the
+    video can't be told apart before downloading."""
+    key = video_key(url)
+    if key is None:
+        return LOCK_NAME
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", key)[:60]
+    if safe != key:  # ids with other characters, keep two of them that differ only there apart
+        safe += "-" + hashlib.sha1(key.encode()).hexdigest()[:8]
+    return f".clipwright-download-{safe}.lock"
 
 
 def download(url: str, folder: Path, log: Log = print, on_progress: Fraction | None = None,
@@ -116,12 +149,13 @@ def download(url: str, folder: Path, log: Log = print, on_progress: Fraction | N
     """Downloads url into folder and returns the video file. subtitles: a language code like
     "en" to also fetch subtitles as <video>.srt, or None to skip them.
 
-    Waits while another download (in any process) is writing into the same folder: on_wait is
-    called once if it does, and check between tries (it may raise to stop waiting)."""
+    Waits while another download (in any process) of the same video is writing into the same
+    folder (see lock_name): on_wait is called once if it does, and check between tries (it may
+    raise to stop waiting)."""
     if not available():
         raise DownloadError('links need yt-dlp: pip install "clipwright[link]"')
     folder.mkdir(parents=True, exist_ok=True)
-    with folderlock.hold(folder / LOCK_NAME, on_wait=on_wait, check=check):
+    with folderlock.hold(folder / lock_name(url), on_wait=on_wait, check=check):
         return _download(url, folder, log, on_progress, subtitles)
 
 
