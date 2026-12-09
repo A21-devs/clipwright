@@ -85,3 +85,61 @@ def test_mcp_rerender_waiting_for_the_page_can_be_cancelled(tmp_path: Path, monk
         rerender_clip(str(m), 1, layout="crop", check=check)
     assert not mcp_server._RUN_LOCK.locked()
     assert not (m.parent / pipeline.EDIT_LOCK).exists()
+
+
+# A re-render in another process: under the edit lock it writes its temp clip, encodes for a
+# while, then renames it over the clip, like rerender_clip does.
+RERENDER = """
+import os, sys, time
+from pathlib import Path
+from clipwright.pipeline import editing
+m = Path(sys.argv[1])
+with editing(m):
+    tmp = m.parent / "v_clip01.tmp.mp4"
+    tmp.write_bytes(b"new")
+    (m.parent / "started").write_text("")
+    time.sleep(1.0)
+    os.replace(tmp, m.parent / "v_clip01.mp4")
+"""
+
+
+def test_a_new_run_leaves_a_rerenders_temp_files_alone(tmp_path: Path):
+    m = _manifest(tmp_path / "run")
+    (m.parent / "v_clip02.tmp.ass").write_text("left by a killed run")
+    proc = subprocess.Popen([sys.executable, "-c", RERENDER, str(m)])
+    deadline = time.monotonic() + 20
+    while not (m.parent / "started").exists():
+        assert time.monotonic() < deadline and proc.poll() is None
+        time.sleep(0.02)
+    lines: list[str] = []
+    pipeline._clear_leftovers(m.parent, "v", lines.append)
+    assert proc.wait(30) == 0  # its rename found the temp file
+    assert (m.parent / "v_clip01.mp4").read_bytes() == b"new"
+    assert not (m.parent / "v_clip02.tmp.ass").exists()  # the killed run's leftover still goes
+    assert lines == ["waiting for a re-render in run to finish"]
+    assert not (m.parent / pipeline.EDIT_LOCK).exists()
+
+
+def test_waiting_to_clear_leftovers_can_be_given_up(tmp_path: Path):
+    m = _manifest(tmp_path / "run")
+    (m.parent / "v_clip01.tmp.mp4").write_text("being written")
+
+    class Cancelled(Exception):
+        pass
+
+    def check() -> None:
+        raise Cancelled
+
+    with pipeline.editing(m), pytest.raises(Cancelled):
+        pipeline._clear_leftovers(m.parent, "v", lambda _m: None, check=check)
+    assert (m.parent / "v_clip01.tmp.mp4").exists()
+
+
+def test_clearing_leftovers_without_a_rerender_doesnt_wait(tmp_path: Path):
+    m = _manifest(tmp_path / "run")
+    (m.parent / "v_clip01.tmp.mp4").write_text("left by a killed run")
+    lines: list[str] = []
+    t = time.perf_counter()
+    pipeline._clear_leftovers(m.parent, "v", lines.append)
+    assert time.perf_counter() - t < 0.5 and lines == []
+    assert not (m.parent / "v_clip01.tmp.mp4").exists() and not (m.parent / pipeline.EDIT_LOCK).exists()
