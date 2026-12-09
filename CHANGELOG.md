@@ -23,6 +23,7 @@ Changed:
 - Windows where nothing moves or sounds are left out, and a run says when fewer than `-n` clips are worth keeping instead of padding with a frozen screen (#204, #205)
 - Scene cuts and motion come from one decode (#137), and a follow or speaker clip's scene cuts are moved onto their real frames in one ffmpeg run instead of one per cut (#216)
 - A run renders to temp names, so a stopped run keeps the previous clips (#162)
+- A link only waits for another download into the same folder when it's the same video, so `serve` and the MCP server download different videos at the same time (#225)
 - The whisper model load and its first download are logged (#127), without huggingface_hub's symlink and token notices (#201)
 
 Fixed:
