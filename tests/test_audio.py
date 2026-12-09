@@ -182,3 +182,14 @@ def test_a_raising_callback_stops_ffmpeg_right_away(tmp_path: Path, monkeypatch:
     assert held.value is not None
     decode = [p for p in started if "s16le" in p.args]
     assert len(decode) == 1 and decode[0].poll() is not None
+
+
+@pytest.mark.ffmpeg
+def test_read_curves_gives_each_hop_from_one_decode(tmp_path: Path):
+    video = tmp_path / "v.mp4"
+    make_video(video, duration=40)
+    (coarse, fine), samples = audio.read_curves(video, (0.5, 0.05), keep_samples=True, expected=40.0)
+    assert samples is not None
+    assert np.array_equal(coarse, loudness_curve(samples, hop=0.5))
+    assert np.array_equal(fine, loudness_curve(samples, hop=0.05))
+    assert np.array_equal(coarse, audio.read_loudness(video, 0.5)[0])

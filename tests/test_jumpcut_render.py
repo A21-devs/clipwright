@@ -109,3 +109,32 @@ def test_packed_picks_grow_into_each_other_without_overlapping(tmp_path: Path):
     assert all(a["end"] <= b["start"] for a, b in zip(clips, clips[1:], strict=False))
     assert sum(c["length"] < 20.0 - 0.05 for c in clips) == 1
     assert sum("under --min" in line for line in lines) == 1
+
+
+def test_analysis_pauses_match_the_per_clip_plan(tmp_path: Path):
+    from clipwright import audio, jumpcut, segment
+    from clipwright.pipeline import analyze
+
+    src = tmp_path / "talky.mp4"
+    tone = "0.3*sin(2*PI*300*t)*lt(mod(t,6),4)"  # the #148 repro: 4s tone, 2s silence
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=15:d=90",
+                    "-f", "lavfi", "-i", f"aevalsrc='{tone}':s=44100:d=90",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src)], check=True)
+    info = probe(src)
+    opt = Options(count=3, min_len=20, max_len=24)
+    for cache in (False, True, True):  # fresh, then the cached loudness that needs a decode of its own
+        job = Job(source=src, clips=opt, render=RenderOptions(jumpcut=True), captions=False, cache=cache)
+        sig, _words = analyze(info, job, log=lambda _m: None)
+        assert sig.pauses is not None
+        assert len(sig.pauses) == 15  # one per 6s, the last one runs to the end
+        for clip in segment.find_clips(sig, opt):
+            planned = jumpcut.dead_air(audio.decode_pcm(src, start=clip.start, duration=clip.duration))
+            ours = [(max(a, clip.start) - clip.start, min(b, clip.end) - clip.start) for a, b in sig.pauses
+                    if b > clip.start and a < clip.end]
+            ours = [(a, b) for a, b in ours if b - a >= jumpcut.MIN_SILENCE]
+            assert len(ours) == len(planned)
+            for (a, b), (pa, pb) in zip(ours, planned, strict=True):
+                assert a == pytest.approx(pa, abs=0.1) and b == pytest.approx(pb, abs=0.1)
+
+    without = Job(source=src, clips=opt, captions=False, cache=False)
+    assert analyze(info, without, log=lambda _m: None)[0].pauses is None

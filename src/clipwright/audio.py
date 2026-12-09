@@ -9,7 +9,7 @@ from __future__ import annotations
 import subprocess
 import threading
 from collections import deque
-from collections.abc import Callable, Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -174,7 +174,17 @@ def read_loudness(path: Path, hop: float = 0.5, keep_samples: bool = False, expe
     expected: the probed duration in seconds, to size the sample buffer (ffprobe is asked when
     samples are kept and it isn't given). on_progress gets the share of `expected` read so far,
     and isn't called without an estimate."""
-    meter = _Meter(sample_rate, hop)
+    curves, samples = read_curves(path, (hop,), keep_samples=keep_samples, expected=expected,
+                                  sample_rate=sample_rate, on_progress=on_progress)
+    return curves[0], samples
+
+
+def read_curves(path: Path, hops: Sequence[float], keep_samples: bool = False, expected: float | None = None,
+                sample_rate: int = SAMPLE_RATE, on_progress: Callable[[float], None] | None = None,
+                ) -> tuple[list[FloatArray], Float32Array | None]:
+    """read_loudness with one curve per hop in `hops`, all from the same decode. --jumpcut uses it
+    to get its 50 ms curve alongside the 0.5 s analysis one without reading the track twice."""
+    meters = [_Meter(sample_rate, h) for h in hops]
     samples = None
     if keep_samples:
         if expected is None:
@@ -183,10 +193,11 @@ def read_loudness(path: Path, hop: float = 0.5, keep_samples: bool = False, expe
     total = int((expected or 0.0) * sample_rate)
     with closing(_pcm_chunks(path, sample_rate, None, None)) as chunks:
         for chunk in _reporting(chunks, total, on_progress):
-            meter.add(chunk)
+            for meter in meters:
+                meter.add(chunk)
             if samples is not None:
                 samples.add(chunk)
-    return meter.result(), samples.result() if samples is not None else None
+    return [m.result() for m in meters], samples.result() if samples is not None else None
 
 
 def loudness_curve(samples: npt.NDArray[np.float32], sample_rate: int = SAMPLE_RATE, hop: float = 0.5) -> FloatArray:

@@ -248,3 +248,41 @@ def test_new_edges_snap_outward_to_a_boundary():
     # a boundary past the next clip doesn't count
     start, end, _keep = extend_to_min(0.0, 20.0, 20.0, 55.0, 0.0, 26.0, plan, boundaries=(26.4,))
     assert end == 25.0
+
+
+def test_track_dead_air_matches_dead_air_on_one_window():
+    from clipwright.audio import loudness_curve
+    from clipwright.jumpcut import HOP, track_dead_air
+
+    pcm = np.concatenate([_tone(3), _quiet(1.0), _tone(2), _quiet(0.7, 0.001), _tone(3)])
+    db = loudness_curve(pcm, SR, hop=HOP)
+    # shorter than one window: one threshold for all of it, same as dead_air on the clip
+    assert track_dead_air(db, window=60.0) == dead_air(pcm, SR)
+
+
+def test_track_dead_air_sets_the_threshold_per_window():
+    from clipwright.audio import loudness_curve
+    from clipwright.jumpcut import HOP, track_dead_air
+
+    # 40s of loud talk with pauses over -40 dB hiss, then 40s of quiet talk with pauses of
+    # digital silence. One threshold over the whole track would come from the loud half
+    # and call most of the quiet talk dead air.
+    loud = [part for _ in range(8) for part in (_tone(4, 0.5), _quiet(1.0, 0.01))]
+    quiet = [part for _ in range(8) for part in (_tone(4, 0.01), _quiet(1.0))]
+    pcm = np.concatenate(loud + quiet)
+    db = loudness_curve(pcm, SR, hop=HOP)
+    pauses = track_dead_air(db, window=20.0)
+    # away from the change, each half gets its own pauses and nothing else. Right at it, the
+    # window that's half of each cuts the first quiet word too, as dead_air does on a clip there.
+    first, second = [p for p in pauses if p[1] <= 36], [p for p in pauses if p[0] >= 45]
+    expected = [(5.0 * i + 4, 5.0 * i + 5) for i in range(16)]
+    assert np.allclose(first, expected[:7], atol=0.06)
+    assert np.allclose(second, expected[9:], atol=0.06)
+    whole = track_dead_air(db, window=200.0)
+    assert sum(b - a for a, b in whole) > 30  # the quiet talk went too
+
+
+def test_track_dead_air_on_nothing():
+    from clipwright.jumpcut import track_dead_air
+
+    assert track_dead_air(np.zeros(0), window=30.0) == []

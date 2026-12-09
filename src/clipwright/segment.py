@@ -58,6 +58,8 @@ class Signals:
     # per hop: True where the raw motion is under motion.STILL. None when it wasn't measured,
     # and then no window counts as dead (is_dead)
     still: npt.NDArray[np.bool_] | None = None
+    # --jumpcut: the video's pauses (jumpcut.track_dead_air), in seconds. None without --jumpcut
+    pauses: tuple[tuple[float, float], ...] | None = None
 
     @property
     def duration(self) -> float:
