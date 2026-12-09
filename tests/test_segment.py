@@ -275,3 +275,16 @@ def test_jumpcut_falls_back_to_ranges_when_nothing_keeps_the_minimum():
     sig = Signals(0.5, np.zeros(60), pauses=((2.0, 21.0),))  # 30s with a 19s pause
     opt = Options(count=1, min_len=20, max_len=30)
     assert candidates(sig, opt) == candidates(Signals(0.5, np.zeros(60)), opt)
+
+
+def test_jumpcut_windows_dont_grow_across_a_long_silence():
+    from clipwright.segment import MAX_GROWTH
+
+    n = 1200  # 600s: 1s pauses every 6s, and 150s of silence at 200-350s
+    pauses = sorted([(float(t), t + 1.0) for t in range(5, 600, 6) if not 200 <= t < 350] + [(200.0, 350.0)])
+    sig = Signals(0.5, np.random.default_rng(0).normal(size=n), pauses=tuple(pauses))
+    opt = Options()
+    cands = candidates(sig, opt)
+    assert cands
+    assert not [c for c in cands if c.start < 200 and c.end > 350]
+    assert max(c.duration for c in cands) <= MAX_GROWTH * opt.max_len + opt.snap

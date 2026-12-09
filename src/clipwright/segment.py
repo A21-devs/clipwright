@@ -233,6 +233,9 @@ def _snap(t: float, points: tuple[float, ...], limit: float) -> float:
 
 
 GROW_TRIES = 8  # --jumpcut: steps to lengthen a window until its kept length reaches the target
+# --jumpcut: a window's range stops growing at this many times its target length. One that's more
+# pause than sound would join bits of talk minutes apart across a long silence.
+MAX_GROWTH = 2.0
 
 
 def candidates(sig: Signals, opt: Options, step: float = 1.0) -> list[Clip]:
@@ -241,9 +244,9 @@ def candidates(sig: Signals, opt: Options, step: float = 1.0) -> list[Clip]:
 
     With --jumpcut (sig.pauses set) those lengths are what's left after the pauses are cut, so a
     window's range runs past its length by however much of it is pauses, and a window that can't
-    keep --min seconds before the end of the video isn't a candidate (unless none can, then it's
-    the ranges as without it). Scores stay per second of range, so pauses don't make a window
-    score higher. Without it the range is the length.
+    keep --min seconds within MAX_GROWTH times its length, or before the end of the video, isn't a
+    candidate (unless none can, then it's the ranges as without it). Scores stay per second of
+    range, so pauses don't make a window score higher. Without it the range is the length.
     """
     total = sig.duration
     if total < opt.min_len:
@@ -267,9 +270,9 @@ def candidates(sig: Signals, opt: Options, step: float = 1.0) -> list[Clip]:
             if pauses:
                 for _ in range(GROW_TRIES):
                     short = length - kept(t, raw_end)
-                    if short <= 0.01 or raw_end >= total:
+                    if short <= 0.01 or raw_end >= min(total, t + MAX_GROWTH * length):
                         break
-                    raw_end = min(total, raw_end + short)
+                    raw_end = min(total, t + MAX_GROWTH * length, raw_end + short)
             start = _snap(t, sig.boundaries, opt.snap)
             end = _snap(raw_end, sig.boundaries, opt.snap)
             end = min(end, total)
