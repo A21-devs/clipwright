@@ -140,3 +140,45 @@ def test_cover_title_temp_names_differ_per_clip(tmp_path: Path, monkeypatch: pyt
         render_cover(INFO, 1.0, tmp_path / f"{stem}.jpg", RenderOptions(), title_ass="x")
     assert len(set(names)) == 2, names
     assert not list(tmp_path.glob("*.ass"))
+
+
+def _subtitle_name(cmd: list[str]) -> str:
+    graph = cmd[cmd.index("-filter_complex") + 1] if "-filter_complex" in cmd else cmd[cmd.index("-vf") + 1]
+    return graph.split("ass=", 1)[1].split("[", 1)[0].split(",", 1)[0].split(":", 1)[0]
+
+
+def test_clip_subtitle_temp_names_differ_per_clip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import clipwright.render as render_mod
+
+    names: list[str] = []
+
+    def fake_run(cmd: list[str], length: float, on_progress: object, cwd: Path | None = None) -> object:
+        name = _subtitle_name(cmd)
+        assert (tmp_path / name).is_file()
+        names.append(name)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(render_mod.ffprogress, "run", fake_run)
+    opts = RenderOptions(normalize_audio=False)
+    for n in (1, 2):
+        sub = f"my speech_clip0{n}.tmp.ass"  # a space: not SAFE_NAME, so it gets a temp copy
+        (tmp_path / sub).write_text("x")
+        render(INFO, 1.0, 10.0, tmp_path / f"my speech_clip0{n}.tmp.mp4", opts, sub, workdir=tmp_path)
+    # the old name was the hex of the stem's first 8 bytes, the same for every clip of a video
+    assert len(set(names)) == 2, names
+    assert not list(tmp_path.glob("_clipwright_*"))
+
+
+def test_clip_subtitle_temp_copy_is_removed_when_the_analysis_fails(tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch):
+    import clipwright.render as render_mod
+
+    def fail(*_a: object, **_k: object) -> None:
+        raise RuntimeError("loudness pass failed")
+
+    monkeypatch.setattr(render_mod, "fit_gain", fail)
+    (tmp_path / "my speech_clip01.tmp.ass").write_text("x")
+    with pytest.raises(RuntimeError, match="loudness pass"):
+        render(INFO, 1.0, 10.0, tmp_path / "my speech_clip01.tmp.mp4", RenderOptions(), "my speech_clip01.tmp.ass",
+               workdir=tmp_path)
+    assert not list(tmp_path.glob("_clipwright_*"))
