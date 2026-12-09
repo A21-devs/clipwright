@@ -36,6 +36,7 @@ Fixed:
 - `serve` could hang a thread on a client that never finished its request, and errors sent before reading the body broke the connection on Windows (#110, #179)
 - Writing a title on the review page blocked Keep/Drop and re-renders of the other clips while the AI answered (#180)
 - Review page cards were always 9:16, whatever the run's frame (#104)
+- Two renders into one folder of clips from a video with spaces or brackets in its name shared one temp subtitle file, so one could burn in the other's captions; and that temp file was left behind when the loudness pass or the follow/speaker analysis failed (#232)
 
 ## 0.3.0
 

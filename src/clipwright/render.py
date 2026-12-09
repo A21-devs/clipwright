@@ -302,6 +302,12 @@ def cover_command(info: MediaInfo, at: float, out: Path, opts: RenderOptions, cr
             "-filter_complex", graph, "-map", "[cover]", "-frames:v", "1", "-q:v", "3", str(out)]
 
 
+def _temp_key(out: Path) -> str:
+    """Part of a temp file name that's unique per output file and process: other clips (or another
+    process's renders) can be written into the same folder at the same time."""
+    return hashlib.sha1(f"{out.resolve()}|{os.getpid()}".encode()).hexdigest()[:16]
+
+
 def render_cover(info: MediaInfo, at: float, out: Path, opts: RenderOptions, crop_x: str | None = None,
                  clip_time: float = 0.0, width: int = 720, title_ass: str | None = None) -> None:
     """Writes the caption-free cover frame (see cover_command), with the ASS document `title_ass`
@@ -313,10 +319,7 @@ def render_cover(info: MediaInfo, at: float, out: Path, opts: RenderOptions, cro
         # same trick as render(): a safe bare name in ffmpeg's working folder, so the filter graph
         # needs no path escaping. Next to the cover, which is a folder we can write to.
         folder = out.resolve().parent
-        # unique per cover and process: covers of other clips (or another process's) can be made
-        # in the same folder at the same time
-        key = hashlib.sha1(f"{out.resolve()}|{os.getpid()}".encode()).hexdigest()[:16]
-        title = folder / f"_clipwright_cover_{key}.ass"
+        title = folder / f"_clipwright_cover_{_temp_key(out)}.ass"
         title.write_text(title_ass, encoding="utf-8")
         try:
             cmd = cover_command(replace(info, path=info.path.resolve()), at, out.resolve(), opts, crop_x,
@@ -344,24 +347,27 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
     temp_sub: Path | None = None
     if subtitle_file and not SAFE_NAME.fullmatch(subtitle_file):
         base = workdir or Path.cwd()
-        temp_sub = base / f"_clipwright_{out.stem.encode().hex()[:16]}.ass"
+        temp_sub = base / f"_clipwright_{_temp_key(out)}.ass"
         shutil.copyfile(base / subtitle_file, temp_sub)
         subtitle_file = temp_sub.name
+
     def part(lo: float, hi: float) -> ffprogress.Fraction | None:
         if on_progress is None:
             return None
         return lambda f: on_progress(lo + (hi - lo) * f)
 
-    normalize = info.has_audio and opts.normalize_audio
-    gain = fit_gain(info, start, end, part(0.0, GAIN_SHARE)) if normalize else None
-    crop_x: str | None = None
-    size = frame_size(opts.aspect)
-    if opts.layout == "follow":
-        crop_x = follow_crop_x(info, start, end, keep, size, cuts)
-    elif opts.layout == "speaker":
-        crop_x = speaker_crop_x(info, start, end, keep, size, cuts)
-    cmd = build_command(info, start, end, out.resolve(), opts, subtitle_file, gain, crop_x, keep)
+    # from here on the temp subtitle is removed whatever fails: the loudness passes and the
+    # follow/speaker analysis run ffmpeg (and OpenCV) too, and a cancel lands in their progress
     try:
+        normalize = info.has_audio and opts.normalize_audio
+        gain = fit_gain(info, start, end, part(0.0, GAIN_SHARE)) if normalize else None
+        crop_x: str | None = None
+        size = frame_size(opts.aspect)
+        if opts.layout == "follow":
+            crop_x = follow_crop_x(info, start, end, keep, size, cuts)
+        elif opts.layout == "speaker":
+            crop_x = speaker_crop_x(info, start, end, keep, size, cuts)
+        cmd = build_command(info, start, end, out.resolve(), opts, subtitle_file, gain, crop_x, keep)
         length = jumpcut.kept_duration(keep) if keep else end - start
         proc = ffprogress.run(cmd, length, part(GAIN_SHARE if normalize else 0.0, 1.0), cwd=workdir)
     finally:
