@@ -162,10 +162,12 @@
 <script>
 "use strict";
 // Rough share of the total time each stage takes on a typical run, for one overall bar.
-const WEIGHTS = { audio: 0.05, scenes: 0.1, transcribe: 0.45, render: 0.4 };
-const ORDER = ["audio", "scenes", "transcribe", "render"];
+const WEIGHTS = { audio: 0.05, scenes: 0.1, transcribe: 0.45, pick: 0.03, render: 0.4 };
+const ORDER = ["audio", "scenes", "transcribe", "pick", "render"];
+// stages a run can go without: transcribe (captions off, no audio, no whisper) and pick (no AI pick)
+const OPTIONAL = ["transcribe", "pick"];
 const LABELS = { download: "downloading", audio: "reading audio", scenes: "finding scene cuts", transcribe: "transcribing",
-                 render: "rendering clips", done: "done" };
+                 pick: "asking the AI to pick", render: "rendering clips", done: "done" };
 
 const $ = (id) => document.getElementById(id);
 let currentJob = null;
@@ -174,13 +176,13 @@ let shownManifest = null;
 // nudged but not yet re-rendered times, by job + clip file, so rebuilding the cards keeps them
 const pending = new Map();
 
-// `seen` is the list of stages the job has gone through. Once it's past the point where
-// transcription would have run without running it (captions off, silent or missing audio, no
-// whisper), its share is spread over the rest so the bar doesn't jump.
+// `seen` is the list of stages the job has gone through. Once it's past the point where an
+// optional stage would have run without running it, that stage's share is spread over the rest
+// so the bar doesn't jump.
 function overall(stage, fraction, seen) {
   if (stage === "done") return 1;
-  const skipped = ORDER.indexOf(stage) > ORDER.indexOf("transcribe") && !seen.includes("transcribe");
-  const order = skipped ? ORDER.filter((s) => s !== "transcribe") : ORDER;
+  const at = ORDER.indexOf(stage);
+  const order = ORDER.filter((s) => !(OPTIONAL.includes(s) && at > ORDER.indexOf(s) && !seen.includes(s)));
   const sum = order.reduce((a, s) => a + WEIGHTS[s], 0);
   let total = 0;
   for (const s of order) {
