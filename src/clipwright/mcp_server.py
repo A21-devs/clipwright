@@ -50,9 +50,10 @@ _RUN_LOCK = threading.Lock()
 
 
 # Where each pipeline stage sits in the 0..1 progress sent to the agent. Rough shares of a run's
-# time on a long video with captions; without captions "transcribe" is skipped and progress jumps.
+# time on a long video with captions; without captions "transcribe" is skipped and progress jumps,
+# and so does the small "pick" share without --pick.
 STAGE_SPAN = {"audio": (0.0, 0.05), "scenes": (0.05, 0.25), "transcribe": (0.25, 0.55),
-              "render": (0.55, 0.99), "done": (1.0, 1.0)}
+              "pick": (0.55, 0.58), "render": (0.58, 0.99), "done": (1.0, 1.0)}
 # A link spends a good part of the run downloading (a VOD is gigabytes), the rest is scaled after it.
 DOWNLOAD_SHARE = 0.3
 LINK_SPAN = {"download": (0.0, DOWNLOAD_SHARE),

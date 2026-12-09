@@ -172,3 +172,38 @@ def test_setup_failures_stop_after_the_first_clip(tmp_path: Path, monkeypatch: p
     data = json.loads(pipeline.run(job, log=lambda _m: None).read_text())
     assert len(tries) == calls
     assert [c["copy"] for c in data["clips"]] == [None, None, None]
+
+
+def test_a_cancel_lands_between_the_title_requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from clipwright import pipeline
+    from clipwright.segment import Clip
+
+    class Cancelled(Exception):
+        pass
+
+    asked: list[float] = []
+
+    def slow(words: list[Word], *_a: Any) -> PostCopy:
+        asked.append(words[0].start if words else -1)
+        return PostCopy("t", "d", ["x"])
+
+    def progress(stage: str, _f: float) -> None:
+        if stage == "render" and asked:  # cancelled while the first title was being written
+            raise Cancelled
+
+    monkeypatch.setattr(copywriting, "write_copy", slow)
+    monkeypatch.setattr(pipeline, "probe", lambda p: type("I", (), {"path": Path("v.mp4"), "duration": 90.0,
+                                                                    "width": 1, "height": 1, "fps": 30.0})())
+    sig = pipeline.segment.Signals(hop=0.5, loudness=np.zeros(180))
+    words = [Word(i * 20.0 + 1, i * 20.0 + 2, "hi") for i in range(3)]
+    monkeypatch.setattr(pipeline, "analyze", lambda *a: (sig, words))
+    monkeypatch.setattr(pipeline.segment, "candidates",
+                        lambda *a: [Clip(i * 20.0, i * 20.0 + 15, 1.0, ()) for i in range(3)])
+    monkeypatch.setattr(pipeline, "_render_one",
+                        lambda *a, **k: pipeline.Rendered("c.mp4", None, None, None, 15.0))
+    monkeypatch.setattr(pipeline.transcribe, "save_words", lambda *a: None)
+    job = pipeline.Job(source=Path("v.mp4"), out_dir=tmp_path, copy="ollama")
+    with pytest.raises(Cancelled):
+        pipeline.run(job, log=lambda _m: None, progress=progress)
+    # the first clip's render reports progress before the second clip's request, so it stops there
+    assert asked == [1.0]

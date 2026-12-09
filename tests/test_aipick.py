@@ -4,6 +4,7 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -218,3 +219,47 @@ def test_shortlist_uses_the_given_candidates():
     given = [Clip(10.0, 40.0, 1.0), Clip(100.0, 130.0, 3.0), Clip(105.0, 135.0, 2.0)]
     short = aipick.shortlist(signals(), Options(count=1), given)
     assert short == [Clip(10.0, 40.0, 1.0), Clip(100.0, 130.0, 3.0)]
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _pick_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, progress: Any, asked: list[int]) -> None:
+    from clipwright import pipeline
+
+    def fake_ask(*_a: Any, **_k: Any) -> Any:
+        asked.append(1)
+        return {"ratings": [{"n": 1, "score": 9, "why": "best"}]}
+
+    monkeypatch.setattr(copywriting, "ask_json", fake_ask)
+    info = type("I", (), {"path": tmp_path / "v.mp4", "duration": 600.0, "width": 1920, "height": 1080, "fps": 30.0})
+    monkeypatch.setattr(pipeline, "probe", lambda p: info)
+    monkeypatch.setattr(pipeline, "analyze", lambda *a: (signals(), words_every_second()))
+    monkeypatch.setattr(pipeline, "_render_one",
+                        lambda *a, **k: pipeline.Rendered(f"{a[5]}.mp4", None, None, None, a[3] - a[2]))
+    monkeypatch.setattr(pipeline.transcribe, "save_words", lambda *a: None)
+    job = pipeline.Job(source=Path("v.mp4"), out_dir=tmp_path, clips=Options(count=2, min_len=20, max_len=30),
+                       pick="ollama")
+    pipeline.run(job, log=lambda _m: None, progress=progress)
+
+
+def test_ai_pick_reports_progress_around_its_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    seen: list[tuple[str, float]] = []
+    asked: list[int] = []
+    _pick_run(tmp_path, monkeypatch, lambda s, f: seen.append((s, f)), asked)
+    assert asked == [1]
+    stages = [s for s, _ in seen]
+    assert ("pick", 0.0) in seen and ("pick", 1.0) in seen
+    assert stages.index("pick") < stages.index("render")
+
+
+def test_a_cancel_before_the_ai_pick_makes_no_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def progress(stage: str, _f: float) -> None:
+        if stage == "pick":  # what RunProgress does once the MCP call is cancelled
+            raise Cancelled
+
+    asked: list[int] = []
+    with pytest.raises(Cancelled):
+        _pick_run(tmp_path, monkeypatch, progress, asked)
+    assert asked == []

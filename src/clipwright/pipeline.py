@@ -41,7 +41,10 @@ from .render import LAYOUTS, Layout, RenderOptions, frame_size, render
 
 Log = Callable[[str], None]
 # (stage, fraction of that stage done). Stages in order: audio, scenes, transcribe (only with
-# captions), render, done. Fractions go from 0 to 1 and never go down within a stage.
+# captions), pick (only with --pick), render, done. Fractions go from 0 to 1 and never go down
+# within a stage. A cancelled MCP call stops at the next call, so the slow parts report before and
+# after each step: the --pick request has its own stage, and each clip's render reports before the
+# next clip's --copy request.
 Progress = Callable[[str, float], None]
 
 MIN_CLIP = 1.0  # shortest range rerender_clip accepts, in seconds
@@ -505,10 +508,12 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     cands = segment.candidates(sig, job.clips)
     if job.pick:
         backend, model = job.pick, job.copy_model
+        progress("pick", 0.0)  # one AI request, 30-60 s with ollama on a CPU
         clips = aipick.find_clips(
             sig, job.clips, words,
             lambda prompt, system, schema: copywriting.ask_json(backend, prompt, system, schema, model),
             job.platform, log, cands=cands)
+        progress("pick", 1.0)
     else:
         clips = segment.pick(cands, job.clips)
     if not clips:
