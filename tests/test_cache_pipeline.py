@@ -341,3 +341,14 @@ def test_audio_stage_moves_while_decoding(video: Path, fakes: Counts):
     seen = [f for s, f in events if s == "audio"]
     # 60 s of fake audio in two 30 s chunks
     assert seen == [0.0, pytest.approx(0.5), pytest.approx(0.99), 1.0]
+
+
+def test_jumpcut_on_a_loudness_hit_decodes_once_for_pauses_and_whisper(video: Path, fakes: Counts,
+                                                                        whisper: Whisper):
+    from clipwright.render import RenderOptions
+
+    analyze(video)  # no captions: caches loudness only
+    sig, words = captioned(video, render=RenderOptions(jumpcut=True))
+    assert fakes.decodes == 2  # the first run, then one for the 50 ms curve that whisper reuses
+    assert whisper.heard == [60 * audio.SAMPLE_RATE] and words
+    assert sig.pauses is not None

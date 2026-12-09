@@ -122,7 +122,8 @@ def test_analysis_pauses_match_the_per_clip_plan(tmp_path: Path):
                     "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src)], check=True)
     info = probe(src)
     opt = Options(count=3, min_len=20, max_len=24)
-    for cache in (False, True, True):  # fresh, then the cached loudness that needs a decode of its own
+    # no cache, then a fresh run that writes one, then a cache hit that decodes for the 50 ms curve
+    for cache in (False, True, True):
         job = Job(source=src, clips=opt, render=RenderOptions(jumpcut=True), captions=False, cache=cache)
         sig, _words = analyze(info, job, log=lambda _m: None)
         assert sig.pauses is not None

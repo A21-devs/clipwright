@@ -95,22 +95,23 @@ def analyze(info: MediaInfo, job: Job, log: Log,
     progress("audio", 0.0)
     if info.has_audio:
         saved = store.get_audio(job.hop) if store else None
+        # a short video's samples are kept for whisper, so they aren't decoded twice. A long one
+        # is decoded again a window at a time when whisper gets to it (_transcribe), so the
+        # whole track is never in memory.
+        keep = _will_transcribe(job, store) and info.duration <= transcribe.WINDOW_SECONDS + transcribe.CUT_SEARCH
+
+        def on_audio(f: float) -> None:
+            progress("audio", f)
+
         if saved is not None:
             log("reading audio (loudness from the analysis cache)")
             db, silent = np.asarray(saved[0], dtype=np.float64), saved[1]
             if job.render.jumpcut and not silent:
                 log("reading audio for --jumpcut pauses")
-                fine = audio.read_curves(info.path, (jumpcut.HOP,), expected=info.duration,
-                                         on_progress=lambda f: progress("audio", f))[0][0]
+                (fine,), pcm = audio.read_curves(info.path, (jumpcut.HOP,), keep_samples=keep,
+                                                 expected=info.duration, on_progress=on_audio)
         else:
             log("reading audio")
-            # a short video's samples are kept for whisper, so they aren't decoded twice. A long one
-            # is decoded again a window at a time when whisper gets to it (_transcribe), so the
-            # whole track is never in memory.
-            keep = _will_transcribe(job, store) and info.duration <= transcribe.WINDOW_SECONDS + transcribe.CUT_SEARCH
-            def on_audio(f: float) -> None:
-                progress("audio", f)
-
             if job.render.jumpcut:
                 (db, fine), pcm = audio.read_curves(info.path, (job.hop, jumpcut.HOP), keep_samples=keep,
                                                     expected=info.duration, on_progress=on_audio)
