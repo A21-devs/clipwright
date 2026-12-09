@@ -1,6 +1,7 @@
 """The run folder's edit lock, shared by `serve` and the MCP server (#95)."""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -143,3 +144,17 @@ def test_clearing_leftovers_without_a_rerender_doesnt_wait(tmp_path: Path):
     pipeline._clear_leftovers(m.parent, "v", lines.append)
     assert time.perf_counter() - t < 0.5 and lines == []
     assert not (m.parent / "v_clip01.tmp.mp4").exists() and not (m.parent / pipeline.EDIT_LOCK).exists()
+
+
+def test_old_render_temp_files_are_cleared_with_the_leftovers(tmp_path: Path):
+    m = _manifest(tmp_path / "run")
+    old, fresh = "_clipwright_0123456789abcdef.ass", "_clipwright_cover_fedcba9876543210.ass"
+    for name in (old, fresh, "_clipwright_notakey.ass", "_clipwright_0123456789abcdef.srt"):
+        (m.parent / name).write_text("x")
+    hours_ago = time.time() - 2 * pipeline.RENDER_TEMP_AGE
+    for name in (old, "_clipwright_notakey.ass", "_clipwright_0123456789abcdef.srt"):
+        os.utime(m.parent / name, (hours_ago, hours_ago))
+    pipeline._clear_leftovers(m.parent, "v", lambda _m: None)
+    left = sorted(p.name for p in m.parent.iterdir())
+    # a fresh one may belong to another run encoding into a shared folder; names that aren't ours stay
+    assert left == sorted([fresh, "_clipwright_notakey.ass", "_clipwright_0123456789abcdef.srt", "manifest.json"])
