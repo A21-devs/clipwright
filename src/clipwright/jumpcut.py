@@ -86,6 +86,40 @@ def dead_air(samples: npt.NDArray[np.float32], sample_rate: int = audio.SAMPLE_R
     return audio.silences(db, HOP, dead_air_threshold(db), min_len=min_silence)
 
 
+def track_dead_air(db: npt.NDArray[np.float64], window: float, hop: float = HOP,
+                   min_silence: float = MIN_SILENCE) -> Ranges:
+    """Pauses of min_silence+ seconds over a whole track, from its `hop` loudness curve, in seconds
+    from the start of the track.
+
+    dead_air() sets its threshold from one clip's audio. Over a whole video a single threshold
+    would let one quiet or noisy section decide for everything, so the track is split into
+    windows of `window` seconds (about a clip's length, --max) that overlap by half, each gets
+    dead_air_threshold of its own audio, and every hop uses the threshold of the window whose
+    centre is nearest. That stays close to what dead_air() finds on the clips picked from it.
+    """
+    n = len(db)
+    if n == 0:
+        return []
+    w = max(1, int(round(window / hop)))
+    if n <= w:
+        threshold = np.full(n, dead_air_threshold(db))
+    else:
+        step = max(1, w // 2)
+        starts = list(range(0, n - w + 1, step))
+        if starts[-1] != n - w:
+            starts.append(n - w)  # the end of the track gets a window of its own
+        levels = np.array([dead_air_threshold(db[s:s + w]) for s in starts])
+        centres = np.array(starts, dtype=np.float64) + w / 2
+        # the hop belongs to the window after the midpoint between two centres it has passed
+        nearest = np.searchsorted((centres[:-1] + centres[1:]) / 2, np.arange(n) + 0.5)
+        threshold = levels[nearest]
+    below = np.concatenate(([False], db < threshold, [False]))
+    edges = np.diff(below.astype(np.int8))
+    begins, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    return [(round(a * hop, 3), round(b * hop, 3)) for a, b in zip(begins.tolist(), ends.tolist(), strict=True)
+            if (b - a) * hop >= min_silence]
+
+
 def keep_ranges(length: float, pauses: Sequence[tuple[float, float]], pad: float = PAD,
                 min_keep: float = MIN_KEEP) -> Ranges:
     """Parts of [0, length] to keep after cutting out each pause (minus `pad` on both sides).

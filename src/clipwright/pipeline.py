@@ -89,20 +89,35 @@ def analyze(info: MediaInfo, job: Job, log: Log,
     store = cache.AnalysisCache(info.path) if job.cache else None
     pcm = None
     sound = False  # an audio track that isn't pure silence
+    # --jumpcut's 50 ms curve over the whole track, for its pauses (jumpcut.track_dead_air)
+    fine: npt.NDArray[np.float64] | None = None
+    pauses: list[tuple[float, float]] | None = [] if job.render.jumpcut else None
     progress("audio", 0.0)
     if info.has_audio:
         saved = store.get_audio(job.hop) if store else None
+        # a short video's samples are kept for whisper, so they aren't decoded twice. A long one
+        # is decoded again a window at a time when whisper gets to it (_transcribe), so the
+        # whole track is never in memory.
+        keep = _will_transcribe(job, store) and info.duration <= transcribe.WINDOW_SECONDS + transcribe.CUT_SEARCH
+
+        def on_audio(f: float) -> None:
+            progress("audio", f)
+
         if saved is not None:
             log("reading audio (loudness from the analysis cache)")
             db, silent = np.asarray(saved[0], dtype=np.float64), saved[1]
+            if job.render.jumpcut and not silent:
+                log("reading audio for --jumpcut pauses")
+                (fine,), pcm = audio.read_curves(info.path, (jumpcut.HOP,), keep_samples=keep,
+                                                 expected=info.duration, on_progress=on_audio)
         else:
             log("reading audio")
-            # a short video's samples are kept for whisper, so they aren't decoded twice. A long one
-            # is decoded again a window at a time when whisper gets to it (_transcribe), so the
-            # whole track is never in memory.
-            keep = _will_transcribe(job, store) and info.duration <= transcribe.WINDOW_SECONDS + transcribe.CUT_SEARCH
-            db, pcm = audio.read_loudness(info.path, job.hop, keep_samples=keep,
-                                          expected=info.duration, on_progress=lambda f: progress("audio", f))
+            if job.render.jumpcut:
+                (db, fine), pcm = audio.read_curves(info.path, (job.hop, jumpcut.HOP), keep_samples=keep,
+                                                    expected=info.duration, on_progress=on_audio)
+            else:
+                db, pcm = audio.read_loudness(info.path, job.hop, keep_samples=keep,
+                                              expected=info.duration, on_progress=on_audio)
             silent = bool(len(db)) and float(np.max(db)) <= audio.SILENCE_DB + 1.0
             if store:
                 store.put_audio(job.hop, db.tolist(), silent)
@@ -118,6 +133,10 @@ def analyze(info: MediaInfo, job: Job, log: Log,
                 pcm = pcm[:int(info.duration * audio.SAMPLE_RATE)]
         quiet = audio.silences(db, job.hop)
         sound = not silent
+        if fine is not None and not silent:
+            # cut to the picture's length like the curve above. A silent track has nothing to cut:
+            # plan_cuts renders a clip that's all dead air as it is.
+            pauses = jumpcut.track_dead_air(fine[:int(info.duration / jumpcut.HOP)], job.clips.max_len)
         if silent:
             # Roblox's recorder (and muted OBS tracks) write an audio stream of pure silence.
             # Treat it as no audio, otherwise every window ties and it just picks the start.
@@ -198,6 +217,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         # per_hop fills the hops past the end of the motion with 0, which isn't "nothing moved",
         # so those are left out and segment.is_dead counts them as unknown
         still=(raw_motion < motion.STILL)[:int(len(energy) / scenes.FPS / job.hop)],
+        pauses=None if pauses is None else tuple(pauses),
     )
     log(f"analysis done in {time.perf_counter() - t:.1f}s ({len(cuts)} cuts, {len(words)} words)")
     return sig, words
