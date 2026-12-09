@@ -286,3 +286,41 @@ def test_track_dead_air_on_nothing():
     from clipwright.jumpcut import track_dead_air
 
     assert track_dead_air(np.zeros(0), window=30.0) == []
+
+
+def test_kept_length_matches_keep_ranges_on_the_clipped_pauses():
+    from clipwright.jumpcut import kept_length
+
+    pauses = [(4.0, 6.0), (10.0, 12.0), (16.0, 16.3), (20.0, 23.0)]
+    ends = [b for _, b in pauses]
+    # inside pauses lose 2s minus 0.1s padding on each side
+    assert kept_length(pauses, ends, 0.0, 14.0) == pytest.approx(14 - 2 * 1.8)
+    # one cut short by the range's end only loses what's inside, without padding on that side
+    assert kept_length(pauses, ends, 0.0, 21.0) == pytest.approx(21 - 2 * 1.8 - 0.9)
+    # a clipped piece under MIN_SILENCE isn't a pause in the clip's own audio
+    assert kept_length(pauses, ends, 5.8, 9.0) == pytest.approx(3.2)
+    # the 0.3s one never counts, a range that's all pause renders as it is
+    assert kept_length(pauses, ends, 15.0, 18.0) == pytest.approx(3.0)
+    assert kept_length(pauses, ends, 20.5, 22.5) == pytest.approx(2.0)
+    assert kept_length([], [], 3.0, 9.0) == pytest.approx(6.0)
+
+
+def test_kept_length_agrees_with_keep_ranges_on_random_pauses():
+    from clipwright.jumpcut import kept_length
+
+    rng = np.random.default_rng(5)
+    t, pauses = 0.0, []
+    while t < 600:
+        t += rng.uniform(0.05, 6)
+        d = rng.uniform(0.3, 3)
+        pauses.append((round(t, 2), round(t + d, 2)))
+        t += d
+    ends = [b for _, b in pauses]
+    for _ in range(500):
+        s = float(rng.uniform(0, 560))
+        e = s + float(rng.uniform(1, 40))
+        inside = [(max(a, s) - s, min(b, e) - s) for a, b in pauses if b > s and a < e]
+        inside = [(a, b) for a, b in inside if b - a >= 0.5]
+        keep = keep_ranges(e - s, inside)
+        want = kept_duration(keep) if inside and keep else e - s
+        assert kept_length(pauses, ends, s, e) == pytest.approx(want, abs=0.005)

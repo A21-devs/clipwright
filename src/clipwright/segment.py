@@ -22,11 +22,12 @@ sentence ends so they don't start or stop mid-word, and picked greedily without 
 from __future__ import annotations
 
 from bisect import bisect_left
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import numpy.typing as npt
 
+from . import jumpcut
 from .audio import zscore
 
 FloatArray = npt.NDArray[np.float64]
@@ -75,6 +76,8 @@ class Signals:
         object.__setattr__(self, "cuts", tuple(sorted(self.cuts)))
         object.__setattr__(self, "boundaries", tuple(sorted(self.boundaries)))
         object.__setattr__(self, "keywords", tuple(sorted(self.keywords)))
+        if self.pauses is not None:
+            object.__setattr__(self, "pauses", tuple(sorted(self.pauses)))
 
 
 @dataclass(frozen=True)
@@ -229,31 +232,67 @@ def _snap(t: float, points: tuple[float, ...], limit: float) -> float:
     return best
 
 
+GROW_TRIES = 8  # --jumpcut: steps to lengthen a window until its kept length reaches the target
+# --jumpcut: a window's range stops growing at this many times its target length. One that's more
+# pause than sound would join bits of talk minutes apart across a long silence.
+MAX_GROWTH = 2.0
+
+
 def candidates(sig: Signals, opt: Options, step: float = 1.0) -> list[Clip]:
+    """Windows of --min, the middle and --max seconds starting every `step` seconds, with their
+    edges snapped to boundaries, scored.
+
+    With --jumpcut (sig.pauses set) those lengths are what's left after the pauses are cut, so a
+    window's range runs past its length by however much of it is pauses, and a window that can't
+    keep --min seconds within MAX_GROWTH times its length, or before the end of the video, isn't a
+    candidate (unless none can, then it's the ranges as without it). Scores stay per second of
+    range, so pauses don't make a window score higher. Without it the range is the length.
+    """
     total = sig.duration
     if total < opt.min_len:
         return [Clip(0.0, total, 0.0, ("whole video is shorter than one clip",))] if total > 0 else []
     lengths = sorted({opt.min_len, (opt.min_len + opt.max_len) / 2, opt.max_len})
     hook = int(round(opt.hook_len / sig.hop))
     counts = _counts(sig)
+    pauses = sig.pauses
+    ends = [b for _, b in pauses] if pauses else []
+
+    def kept(a: float, b: float) -> float:
+        return jumpcut.kept_length(pauses, ends, a, b) if pauses else b - a
+
     out: list[Clip] = []
     t = 0.0
     while t + opt.min_len <= total:
         for length in lengths:
             if t + length > total:
                 break
+            raw_end = t + length
+            if pauses:
+                for _ in range(GROW_TRIES):
+                    short = length - kept(t, raw_end)
+                    if short <= 0.01 or raw_end >= min(total, t + MAX_GROWTH * length):
+                        break
+                    raw_end = min(total, t + MAX_GROWTH * length, raw_end + short)
             start = _snap(t, sig.boundaries, opt.snap)
-            end = _snap(t + length, sig.boundaries, opt.snap)
+            end = _snap(raw_end, sig.boundaries, opt.snap)
             end = min(end, total)
-            if not (opt.min_len <= end - start <= opt.max_len) or start < 0:
-                start, end = t, t + length
+            size = kept(start, end)
+            if not (opt.min_len <= size <= opt.max_len) or start < 0:
+                start, end = t, raw_end
+                size = kept(start, end)
+                if pauses and not (opt.min_len - 0.01 <= size <= opt.max_len + 0.01):
+                    continue  # not enough sound left before the end of the video
             a, b = int(start / sig.hop), int(end / sig.hop)
             if counts is not None and is_dead(sig, a, b, counts):
                 continue
             score, reasons = _window_score(sig, a, b, hook, span=(start, end))
             # tiny preference for longer clips when scores tie
-            out.append(Clip(round(start, 2), round(end, 2), score + 0.01 * (end - start) / opt.max_len, tuple(reasons)))
+            out.append(Clip(round(start, 2), round(end, 2), score + 0.01 * size / opt.max_len, tuple(reasons)))
         t += step
+    if pauses and not out:
+        # not one window keeps --min seconds of sound: pick by range like without --jumpcut,
+        # and the render warns that the clip came out short
+        return candidates(replace(sig, pauses=None), opt, step)
     return out
 
 
