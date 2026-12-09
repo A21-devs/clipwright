@@ -69,13 +69,17 @@ def test_no_audio_means_no_cuts(tmp_path: Path):
     assert plan_cuts(probe(src), 0, 3) is None
 
 
-def test_short_clip_after_cuts_is_lengthened_to_the_minimum(tmp_path: Path):
-    src = tmp_path / "talky.mp4"
-    # 4s of tone, 2s of silence, over and over for 90s: every range loses a third to the cuts
+def _talky(path: Path, seconds: int) -> Path:
+    # 4s of tone, 2s of silence, over and over: every range loses a third to the cuts
     tone = "0.3*sin(2*PI*300*t)*lt(mod(t,6),4)"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=15:d=90",
-                    "-f", "lavfi", "-i", f"aevalsrc='{tone}':s=44100:d=90",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src)], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r=15:d={seconds}",
+                    "-f", "lavfi", "-i", f"aevalsrc='{tone}':s=44100:d={seconds}",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(path)], check=True)
+    return path
+
+
+def test_picks_are_long_enough_after_cuts(tmp_path: Path):
+    src = _talky(tmp_path / "talky.mp4", 90)
     job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=2, min_len=20, max_len=24),
               render=RenderOptions(encoder="libx264", jumpcut=True), captions=False)
     lines: list[str] = []
@@ -84,31 +88,53 @@ def test_short_clip_after_cuts_is_lengthened_to_the_minimum(tmp_path: Path):
     assert len(clips) == 2
     for clip in clips:
         assert 20.0 - 0.05 <= clip["length"] <= 24.0 + 0.05
-        assert clip["end"] - clip["start"] > 24.0  # the range grew past --max to make up for the pauses
+        assert clip["end"] - clip["start"] > 24.0  # the range runs past --max to make up for the pauses
         out = tmp_path / "out" / clip["file"]
         assert _stream_duration(out, "v:0") == pytest.approx(clip["length"], abs=0.1)
-    assert clips[0]["end"] <= clips[1]["start"]  # grew into the room between them, no overlap
-    assert any("lengthened to" in line for line in lines)
+    assert clips[0]["end"] <= clips[1]["start"]
+    # picked long enough from the start, the fallback after picking has nothing to do
+    assert not any("lengthened to" in line for line in lines)
     assert not any("under --min" in line for line in lines)
 
 
-def test_packed_picks_grow_into_each_other_without_overlapping(tmp_path: Path):
-    src = tmp_path / "talky.mp4"
-    tone = "0.3*sin(2*PI*300*t)*lt(mod(t,6),4)"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=15:d=90",
-                    "-f", "lavfi", "-i", f"aevalsrc='{tone}':s=44100:d=90",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest", str(src)], check=True)
+def test_fit_jumpcut_still_lengthens_a_range_picked_too_short(tmp_path: Path):
+    from clipwright.pipeline import _fit_jumpcut
+    from clipwright.segment import Clip
+
+    src = _talky(tmp_path / "talky.mp4", 90)
+    clip = Clip(1.0, 23.0, 1.0)  # 22s of range, about 15s of sound
+    lines: list[str] = []
+    grown, keep = _fit_jumpcut(probe(src), clip, [clip], Options(min_len=20, max_len=24), (), lines.append)
+    assert keep is not None and sum(b - a for a, b in keep) >= 20.0 - 0.05
+    assert grown.end > clip.end and any("lengthened to" in line for line in lines)
+
+
+def test_packed_picks_all_reach_the_minimum(tmp_path: Path):
+    # #148: picked by range length, three picks 5s apart in the first 77s left one clip at 16.8s
+    # while the rest of the video went unused. Picked by what's left after the cuts, each pick
+    # takes the range it needs.
+    src = _talky(tmp_path / "talky.mp4", 120)
     job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=3, min_len=20, max_len=24),
               render=RenderOptions(encoder="libx264", jumpcut=True), captions=False, cache=False)
     lines: list[str] = []
     clips = json.loads(run(job, log=lines.append).read_text())["clips"]
-    # three picks 5s apart over audio that's a third pauses. The first 53s only hold about 37s of
-    # sound for two 20s clips, so one of those has to come up short. Lengthening fills the gaps
-    # but never overlaps, and only one clip is left under --min.
     assert len(clips) == 3
-    assert all(a["end"] <= b["start"] for a, b in zip(clips, clips[1:], strict=False))
-    assert sum(c["length"] < 20.0 - 0.05 for c in clips) == 1
-    assert sum("under --min" in line for line in lines) == 1
+    assert all(a["end"] + 5.0 <= b["start"] for a, b in zip(clips, clips[1:], strict=False))
+    assert all(c["length"] >= 20.0 - 0.05 for c in clips)
+    assert not any("under --min" in line for line in lines)
+
+
+def test_jumpcut_gives_fewer_clips_rather_than_short_ones(tmp_path: Path):
+    # the #148 repro itself: 90s with 60s of sound can't hold three 20s clips 5s apart, it
+    # takes about 27s of range for each. Two that reach --min, not a third that doesn't.
+    src = _talky(tmp_path / "talky.mp4", 90)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=3, min_len=20, max_len=24),
+              render=RenderOptions(encoder="libx264", jumpcut=True), captions=False, cache=False)
+    lines: list[str] = []
+    clips = json.loads(run(job, log=lines.append).read_text())["clips"]
+    assert len(clips) == 2
+    assert all(c["length"] >= 20.0 - 0.05 for c in clips)
+    assert not any("under --min" in line for line in lines)
 
 
 def test_analysis_pauses_match_the_per_clip_plan(tmp_path: Path):

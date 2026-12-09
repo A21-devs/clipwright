@@ -148,6 +148,42 @@ def kept_duration(ranges: Ranges) -> float:
     return sum(b - a for a, b in ranges)
 
 
+def kept_length(pauses: Sequence[tuple[float, float]], ends: Sequence[float], start: float, end: float,
+                min_silence: float = MIN_SILENCE, pad: float = PAD, min_keep: float = MIN_KEEP) -> float:
+    """How long [start, end] of a video would render with --jumpcut, from the video's pauses
+    (track_dead_air, sorted) and their end times (`ends`, to find the first one quickly).
+
+    Mirrors pipeline.plan_cuts: the pauses are clipped to the range, a clipped piece shorter than
+    min_silence wouldn't be found in the clip's own audio, the rest is kept_duration(keep_ranges())
+    (to within keep_ranges' rounding to 1 ms), and a range that would lose everything renders as
+    it is. Written out instead of calling keep_ranges because segment.candidates calls it a few
+    times per window, about 200k times for a 3 h video.
+    """
+    length = end - start
+    pos = kept = 0.0
+    cut = False
+    for i in range(bisect_right(ends, start), len(pauses)):  # not a slice: that copies the rest
+        a, b = pauses[i]
+        if a >= end:
+            break
+        a, b = max(a, start) - start, min(b, end) - start
+        if b - a < min_silence:
+            continue
+        cut_a = a if a <= 0 else a + pad
+        cut_b = b if b >= length else b - pad
+        if cut_b - cut_a <= 0 or cut_b <= pos:
+            continue
+        cut = True
+        if cut_a - pos >= min_keep:
+            kept += cut_a - pos
+        pos = max(pos, cut_b)
+    if not cut:
+        return length
+    if length - pos >= min_keep:
+        kept += length - pos
+    return kept if kept > 0 else length
+
+
 def retime(t: float, ranges: Ranges) -> float:
     """Clip time -> output time. A time inside a removed part maps to the cut point."""
     out = 0.0
