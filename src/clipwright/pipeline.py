@@ -462,9 +462,10 @@ def _remove_temp_clips(out_dir: Path, stem: str) -> None:
 def _clear_leftovers(out_dir: Path, stem: str, log: Log, check: Callable[[], None] | None = None) -> None:
     """_remove_temp_clips for the temp files of a run that was killed before it could clean up,
     under the folder's edit lock. A re-render (review page trim, MCP rerender_clip) writes the same
-    <base>.tmp.* names while it holds that lock, and on Linux deleting them under it makes its
-    final rename fail. So this waits for a re-render in progress to finish first. check is called
-    while waiting and may raise to give up (a cancelled MCP call)."""
+    <base>.tmp.* names while it holds that lock. Deleting them under it loses the clip: on Linux
+    all of them, on Windows the .tmp.ass and .tmp.srt (only the .tmp.mp4 is held open by ffmpeg).
+    So this waits for a re-render in progress to finish first. check is called while waiting and
+    may raise to give up (a cancelled MCP call)."""
     def waiting() -> None:
         log(f"waiting for a re-render in {out_dir.name} to finish")
 
