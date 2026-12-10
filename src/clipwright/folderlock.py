@@ -6,10 +6,12 @@ stop the other. `hold(path)` creates the lock file with O_CREAT | O_EXCL, which 
 can do, and deletes it when done.
 
 A process that dies while holding it can't delete the file. The file names the holder's process
-id and machine, so a waiter on the same machine whose holder isn't running any more takes it over
-at once. For any other holder (another machine on a shared folder, a file without the name) the
-holder touches it every HEARTBEAT seconds from a thread, and a lock file that hasn't been touched
-for STALE_AFTER seconds is taken over. Between two waiters that both find the same stale file there is a short window
+id, machine and platform, so a waiter on the same machine and platform whose holder isn't running
+any more takes it over at once. The platform is there because WSL takes the Windows machine name,
+and a Linux pid inside it means nothing to Windows (and the other way round). For any other holder
+(another machine on a shared folder, a file in an older format) the holder touches it every
+HEARTBEAT seconds from a thread, and a lock file that hasn't been touched for STALE_AFTER seconds
+is taken over. Between two waiters that both find the same stale file there is a short window
 where both can remove it and one of them then removes the other's fresh lock; that needs a
 crashed holder and two waiters at once, and is accepted here.
 """
@@ -33,6 +35,8 @@ POLL = 0.25          # seconds between tries while another process holds it
 # (another process had a handle open when it was unlinked) with PermissionError. That's over in
 # moments; one that lasts this long is a folder we really can't write to.
 DENIED_FOR = 5.0
+# where this process runs, as written in the lock file after the pid
+_HERE = f"{socket.gethostname()}/{sys.platform}"
 
 
 def _try_create(path: Path) -> bool:
@@ -41,16 +45,16 @@ def _try_create(path: Path) -> bool:
     except FileExistsError:
         return False
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(f"{os.getpid()} {socket.gethostname()}\n")
+        f.write(f"{os.getpid()} {_HERE}\n")
     return True
 
 
 def holder(path: Path) -> tuple[int, str] | None:
-    """The process id and machine name written in the lock file, None if it's gone, unreadable,
-    still empty (the holder created it a moment ago) or from before the machine name was written."""
+    """The process id and where it runs (<machine>/<platform>) from the lock file. None if it's gone,
+    unreadable, still empty (the holder created it a moment ago) or in an older format."""
     try:
-        pid, host = path.read_text(encoding="utf-8").split()
-        return int(pid), host
+        pid, where = path.read_text(encoding="utf-8").split()
+        return int(pid), where
     except (OSError, ValueError, UnicodeDecodeError):
         return None
 
@@ -89,7 +93,7 @@ def _pid_running(pid: int) -> bool:
 def holder_gone(path: Path) -> bool:
     """True when the lock file names a process on this machine that isn't running."""
     who = holder(path)
-    return who is not None and who[1] == socket.gethostname() and who[0] != os.getpid() and not _pid_running(who[0])
+    return who is not None and who[1] == _HERE and who[0] != os.getpid() and not _pid_running(who[0])
 
 
 def _is_stale(path: Path, now: float) -> bool:

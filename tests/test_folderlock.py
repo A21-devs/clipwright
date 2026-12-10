@@ -120,20 +120,23 @@ def _dead_pid() -> int:
 
 def test_a_lock_whose_holder_died_is_taken_over_at_once(tmp_path: Path):
     lock = tmp_path / "x.lock"
-    lock.write_text(f"{_dead_pid()} {socket.gethostname()}\n")  # fresh: the heartbeat alone would wait 120 s
+    # fresh: the heartbeat alone would wait 120 s
+    lock.write_text(f"{_dead_pid()} {socket.gethostname()}/{sys.platform}\n")
     waits: list[int] = []
     t = time.perf_counter()
     with folderlock.hold(lock, on_wait=lambda: waits.append(1)):
-        assert lock.read_text().split() == [str(os.getpid()), socket.gethostname()]
+        assert lock.read_text().split() == [str(os.getpid()), f"{socket.gethostname()}/{sys.platform}"]
     assert waits == [] and time.perf_counter() - t < 1.0
 
 
-@pytest.mark.parametrize("content", ["{pid} {host}\n", "{dead} other-machine\n", "{dead}\n", "", "garbage here\n"])
+@pytest.mark.parametrize("content", ["{pid} {host}/{plat}\n", "{dead} other-machine/{plat}\n",
+                                     "{dead} {host}/other-platform\n", "{dead} {host}\n", "{dead}\n", "",
+                                     "garbage here\n"])
 def test_a_fresh_lock_is_only_taken_over_from_a_dead_holder_here(tmp_path: Path, content: str):
-    """A running holder, a holder on another machine (a shared folder) and a file without both
-    fields all wait for the heartbeat to go stale."""
+    """A running holder, a holder on another machine (a shared folder) or platform (WSL has the
+    Windows machine name) and a file without both fields all wait for the heartbeat to go stale."""
     lock = tmp_path / "x.lock"
-    lock.write_text(content.format(pid=os.getppid(), host=socket.gethostname(), dead=_dead_pid()))
+    lock.write_text(content.format(pid=os.getppid(), host=socket.gethostname(), plat=sys.platform, dead=_dead_pid()))
     assert not folderlock.holder_gone(lock)
     assert not folderlock._is_stale(lock, time.time())
 
@@ -142,7 +145,7 @@ def test_holder_and_stale_in(tmp_path: Path):
     lock = tmp_path / "x.lock"
     assert folderlock.holder(lock) is None and folderlock.stale_in(lock) is None
     with folderlock.hold(lock):
-        assert folderlock.holder(lock) == (os.getpid(), socket.gethostname())
+        assert folderlock.holder(lock) == (os.getpid(), f"{socket.gethostname()}/{sys.platform}")
         left = folderlock.stale_in(lock)
         assert left is not None and folderlock.STALE_AFTER - 2 < left <= folderlock.STALE_AFTER
     lock.write_text("1 x\n")
