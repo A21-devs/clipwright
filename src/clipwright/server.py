@@ -36,9 +36,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from . import copywriting, download, keywords
+from . import copywriting, download, folderlock, keywords
 from .captions import STYLES
 from .pipeline import (
+    EDIT_LOCK,
     CopyDraft,
     Job,
     check_layout,
@@ -391,9 +392,26 @@ class App:
             self._fail(st, e)
 
 
-def _give_up_at(deadline: float) -> None:
+def _give_up_at(deadline: float, lock: Path) -> None:
     if time.monotonic() >= deadline:
-        raise FolderBusy("another clipwright process (the MCP server?) is editing this run, try again in a moment")
+        raise FolderBusy(busy_message(lock))
+
+
+def busy_message(lock: Path) -> str:
+    """The 409 for a page edit while another process holds the run folder's edit lock. That can be
+    a re-render (the MCP server, another `serve`) or a whole run into the folder, which takes
+    minutes. A holder on this machine that crashed has already been taken over by then
+    (folderlock.holder_gone), so this one is running, or on another machine: say when its lock
+    counts as stale and that deleting it frees the folder now."""
+    msg = "another clipwright process is writing to this run (re-rendering a clip, or a new run into the folder)"
+    who = folderlock.holder(lock)
+    if who is not None:
+        msg += f": process {who[0]} on {who[1]}"
+    left = folderlock.stale_in(lock)
+    if left is None:  # let go just now
+        return msg + ". It's done now, try again"
+    return (msg + f". Try again when it's done. If it crashed, its lock counts as stale in {math.ceil(left)}s, "
+            f"or delete {lock} to free the folder now")
 
 
 def _relayout(manifest: Path, n: int, layout: str, log: Callable[[str], None]) -> dict[str, Any]:
@@ -621,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
             raise _HttpError(HTTPStatus.CONFLICT, str(e)) from None
         try:
             # the page's own edits are already one at a time; this waits for the MCP server's
-            with editing(manifest, check=partial(_give_up_at, deadline)):
+            with editing(manifest, check=partial(_give_up_at, deadline, manifest.parent / EDIT_LOCK)):
                 action()
             st.manifest = json.loads(manifest.read_text(encoding="utf-8"))
         except FolderBusy as e:
