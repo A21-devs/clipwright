@@ -58,6 +58,7 @@ from .subtitles import sidecar
 
 PAGE = Path(__file__).with_name("web") / "index.html"
 MAX_BODY = 64 * 1024
+MAX_COUNT = 50  # most clips one job asks for
 # an error sent before the body was read still reads (and drops) up to this much of it first, see _discard_body
 DRAIN_MAX = 1024 * 1024
 DRAIN_SECONDS = 2.0  # and gives up after this long, a client that never sends its body gets the error anyway
@@ -184,7 +185,7 @@ def parse_job(body: dict[str, Any]) -> Job:
         src = Path(text).expanduser().resolve()
         if not src.is_file():
             raise BadRequest(f"{src} not found")
-    count = _num(body, "count", 6, 1, 50)
+    count = _num(body, "count", 6, 1, MAX_COUNT)
     if count != int(count):
         raise BadRequest("count must be a whole number")
     platform = body.get("platform")

@@ -278,17 +278,19 @@ def make_clips_description() -> str:
     from .captions import STYLES
     from .platforms import DEFAULT_MAX, DEFAULT_MIN, PLATFORMS
     from .render import ASPECTS, LAYOUTS
+    from .server import MAX_COUNT
 
     platforms = ", ".join(f"{k} ({p.min_len:g}-{p.max_len:g}s)" for k, p in PLATFORMS.items())
     backends = ", ".join(copywriting.BACKENDS)
     rows = [
         ("video", "path to a local video file, or a link (YouTube, Twitch, ...)"),
-        ("count", "how many clips, 1-50 (default 6)"),
+        ("count", f"how many clips, 1-{MAX_COUNT} (default 6)"),
         ("platform", f"sets the clip lengths and frame for one of: {platforms}. "
                      f"Default: {DEFAULT_MIN:g}-{DEFAULT_MAX:g}s, 9:16"),
         ("layout", f"one of {', '.join(LAYOUTS)} (default blur). speaker needs OpenCV installed"),
         ("aspect", f"output frame, one of {', '.join(ASPECTS)}. Default: the platform's, else 9:16"),
-        ("captions", "transcribe with whisper and burn in word-by-word captions (default true)"),
+        ("captions", "burn in word-by-word captions (default true). They come from <video name>.srt next to "
+                     "the video, or a link's subtitles, when there are any, else whisper transcribes the audio"),
         ("caption_style", f"one of {', '.join(STYLES)} (default bold)"),
         ("model", "whisper model: tiny, base, small, medium or large-v3 (default small)"),
         ("jumpcut", "cut the pauses out of each clip (default false)"),

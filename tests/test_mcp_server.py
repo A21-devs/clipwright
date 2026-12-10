@@ -617,6 +617,7 @@ def test_make_clips_description_lists_the_values_parse_job_takes():
     from clipwright.mcp_server import make_clips_description, rerender_clip_description
     from clipwright.platforms import PLATFORMS
     from clipwright.render import ASPECTS, LAYOUTS
+    from clipwright.server import MAX_COUNT
     from clipwright.transcribe import MODEL_MB
 
     d = _described(make_clips_description())
@@ -628,6 +629,8 @@ def test_make_clips_description_lists_the_values_parse_job_takes():
     assert re.findall(r"(\w+) \([\d.]+-[\d.]+s\)", d["platform"]) == list(PLATFORMS)
     assert f"at least {MIN_PREFIX} letters" in d["keywords"] and "captions=true" in d["keywords"]
     assert "captions=true" in d["pick"]
+    assert d["count"].startswith(f"how many clips, 1-{MAX_COUNT} ")
+    assert ".srt" in d["captions"] and "whisper" in d["captions"]
     for model in re.findall(r"[\w.-]+(?=,| or| \()", d["model"].split(": ", 1)[-1]):
         assert model in MODEL_MB, model
     assert listed(_described(rerender_clip_description())["layout"]) == list(LAYOUTS)
