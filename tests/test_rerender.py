@@ -368,6 +368,50 @@ def test_rerender_burns_in_the_current_title_as_the_hook(tmp_path: Path, monkeyp
     assert json.loads(manifest.read_text())["clips"][0]["hook"] == "New title"
 
 
+def test_a_trimmed_clip_without_a_title_picks_its_hook_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest = fake_run(tmp_path)
+    data = json.loads(manifest.read_text())
+    data["render"]["hook"] = True
+    data["words"] = "src_words.json"
+    # clip 2 (20-25 s) was rendered with the hook quoted from its first sentence
+    save_words([Word(20.2, 20.6, "no"), Word(20.6, 20.9, "way"), Word(20.9, 21.2, "he"), Word(21.2, 21.5, "did"),
+                Word(21.5, 22.0, "that."), Word(30.0, 30.4, "then"), Word(30.4, 30.8, "this"),
+                Word(30.8, 31.4, "happened"), Word(31.4, 32.0, "instead.")], tmp_path / "src_words.json")
+    data["clips"][1]["hook"] = "no way he did that."
+    manifest.write_text(json.dumps(data))
+    hooks = _capture_hooks(monkeypatch)
+    # the start moved past that sentence: the hook comes from what's said at the new start
+    assert rerender_clip(manifest, 2, 29.5, 36, log=lambda _m: None)["hook"] == "then this happened instead."
+    # nothing said in the first half of this range: no hook rather than a line from elsewhere
+    entry = rerender_clip(manifest, 2, 36, 50, log=lambda _m: None)
+    assert "hook" not in entry and "hook" not in json.loads(manifest.read_text())["clips"][1]
+    assert hooks[::2] == ["then this happened instead.", None]
+
+
+def test_a_titled_clip_keeps_its_title_as_the_hook_after_a_trim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest = fake_run(tmp_path)
+    data = json.loads(manifest.read_text())
+    data["render"]["hook"] = True
+    data["words"] = "src_words.json"
+    save_words([Word(30.0, 30.4, "then"), Word(30.4, 31.0, "this.")], tmp_path / "src_words.json")
+    data["clips"][0].update(hook="A title", copy={"title": "A title", "description": "", "hashtags": []})
+    manifest.write_text(json.dumps(data))
+    _capture_hooks(monkeypatch)
+    assert rerender_clip(manifest, 1, 29.5, 36, log=lambda _m: None)["hook"] == "A title"
+
+
+def test_an_unreadable_transcript_keeps_the_old_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    manifest = fake_run(tmp_path)
+    data = json.loads(manifest.read_text())
+    data["render"]["hook"] = True
+    data["words"] = "src_words.json"  # never written
+    data["clips"][0]["hook"] = "what he said"
+    manifest.write_text(json.dumps(data))
+    hooks = _capture_hooks(monkeypatch)
+    assert rerender_clip(manifest, 1, 11, 15, log=lambda _m: None)["hook"] == "what he said"
+    assert hooks[0] == "what he said"
+
+
 def test_no_hook_without_the_hook_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     manifest = fake_run(tmp_path)  # render has no hook
     data = json.loads(manifest.read_text())
@@ -383,6 +427,10 @@ def test_clip_hook():
     assert pipeline.clip_hook({"hook": "old"}) == "old"
     assert pipeline.clip_hook({"hook": "old", "copy": None}) == "old"
     assert pipeline.clip_hook({}) is None
+    words = [Word(5.0, 5.5, "fresh"), Word(5.5, 6.0, "line.")]
+    assert pipeline.clip_hook({"hook": "old"}, words, 4.0, 10.0) == "fresh line."
+    assert pipeline.clip_hook({"hook": "old"}, words, 6.0, 10.0) is None
+    assert pipeline.clip_hook({"hook": "old", "copy": {"title": "new"}}, words, 4.0, 10.0) == "new"
 
 
 def test_moving_a_clip_removes_the_explain_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
