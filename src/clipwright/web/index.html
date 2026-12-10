@@ -644,7 +644,7 @@ async function loadLayouts() {
     opt.disabled = !layout.available;
     opt.title = layout.why || "";
     // greyed out with no visible reason looks like a bug, the full install line is in the tooltip
-    opt.textContent = layout.available ? layout.name : `${layout.name} (not installed)`;
+    if (!layout.available) opt.textContent += " (not installed)";  // runs once per page load
   }
   if (select.selectedOptions[0]?.disabled) {
     select.value = [...select.options].find((o) => !o.disabled)?.value ?? select.value;
