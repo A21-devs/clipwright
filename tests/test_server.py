@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import select
 import shutil
 import socket
@@ -552,6 +553,24 @@ def test_explain_report_is_served_sandboxed(srv, video: Path):
     assert "content-security-policy" not in headers
 
 
+@pytest.mark.parametrize(("name", "ctype"), [
+    ("my clip_clip01.txt", "text/plain; charset=utf-8"),
+    ("my clip_clip01.srt", "text/plain; charset=utf-8"),
+    ("my clip_clip01.ass", "text/plain; charset=utf-8"),  # mimetypes on Windows says audio/aac
+    ("my clip_words.json", "application/json; charset=utf-8"),
+    ("my clip_explain.html", "text/html; charset=utf-8"),
+    ("my clip_clip01.TXT", "text/plain; charset=utf-8"),
+    ("my clip_clip01.jpg", "image/jpeg"),
+])
+def test_text_files_are_served_as_utf8(srv, video: Path, name: str, ctype: str):
+    job_id = finished_job(srv, video)
+    text = "T\u00edtulo r\u00e1pido \u2014 ok"
+    (video.with_name("my clip_shorts") / name).write_text(text, encoding="utf-8")
+    status, headers, data = request(srv, "GET", f"/api/jobs/{job_id}/files/{name.replace(' ', '%20')}")
+    assert status == 200 and headers["content-type"] == ctype
+    assert data.decode("utf-8") == text
+
+
 def test_review_page_card_layouts_come_from_the_form(srv):
     import re
 
@@ -830,7 +849,10 @@ def test_page_edit_is_409_while_another_process_edits(srv, tmp_path: Path, monke
         for body in ({"start": 9, "end": 15}, {"layout": "crop"}, {"keep": True}):
             t = time.monotonic()
             status, _, data = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", body)
-            assert status == 409 and "another clipwright process" in json.loads(data)["error"], body
+            error = json.loads(data)["error"]
+            assert status == 409 and "another clipwright process is writing to this run" in error, body
+            # it's us holding it here, so it names this process and how long until it counts as stale
+            assert f"process {os.getpid()} on " in error and "counts as stale in 12" in error
             # keep waits a moment for a quick edit to finish, the others give up at once
             assert time.monotonic() - t < (1.5 if "keep" in body else 0.5)
     # the job's own lock was let go each time, and the run can be edited again

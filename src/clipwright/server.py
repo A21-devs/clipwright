@@ -37,9 +37,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from . import copywriting, download, keywords
+from . import copywriting, download, folderlock, keywords
 from .captions import STYLES
 from .pipeline import (
+    EDIT_LOCK,
     CopyDraft,
     Job,
     check_layout,
@@ -73,6 +74,13 @@ MODEL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 # ollama tags (qwen2.5:7b) and OpenAI-style ids (org/model) are wider than whisper names
 COPY_MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
 # what a browser opens from a run folder as a document that can run scripts
+# The extensions of the files clipwright writes as UTF-8 text. It goes by extension only, so another
+# file with one of these in a shared -o folder is labelled UTF-8 too; the page never links those.
+# Without a charset a browser showing one guesses, and Edge guesses windows-1252, which garbles
+# anything outside ASCII (#184). Fixed here rather than taken from mimetypes, which reads the
+# system's table: Windows maps .ass to audio/aac.
+TEXT_TYPES = {".txt": "text/plain", ".srt": "text/plain", ".ass": "text/plain", ".json": "application/json",
+              ".html": "text/html"}
 DOCUMENT_TYPES = frozenset({"text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml"})
 
 
@@ -407,9 +415,26 @@ def info() -> dict[str, Any]:
     return {"layouts": layouts}
 
 
-def _give_up_at(deadline: float) -> None:
+def _give_up_at(deadline: float, lock: Path) -> None:
     if time.monotonic() >= deadline:
-        raise FolderBusy("another clipwright process (the MCP server?) is editing this run, try again in a moment")
+        raise FolderBusy(busy_message(lock))
+
+
+def busy_message(lock: Path) -> str:
+    """The 409 for a page edit while another process holds the run folder's edit lock. That can be
+    a re-render (the MCP server, another `serve`) or a whole run into the folder, which takes
+    minutes. A holder on this machine that crashed has already been taken over by then
+    (folderlock.holder_gone), so this one is running, or on another machine: say when its lock
+    counts as stale and that deleting it frees the folder now."""
+    msg = "another clipwright process is writing to this run (re-rendering a clip, or a new run into the folder)"
+    who = folderlock.holder(lock)
+    if who is not None:
+        msg += f": process {who[0]} on {who[1]}"
+    left = folderlock.stale_in(lock)
+    if left is None:  # let go just now
+        return msg + ". It's done now, try again"
+    return (msg + f". Try again when it's done. If it crashed, its lock counts as stale in {math.ceil(left)}s, "
+            f"or delete {lock} to free the folder now")
 
 
 def _relayout(manifest: Path, n: int, layout: str, log: Callable[[str], None]) -> dict[str, Any]:
@@ -639,7 +664,7 @@ class Handler(BaseHTTPRequestHandler):
             raise _HttpError(HTTPStatus.CONFLICT, str(e)) from None
         try:
             # the page's own edits are already one at a time; this waits for the MCP server's
-            with editing(manifest, check=partial(_give_up_at, deadline)):
+            with editing(manifest, check=partial(_give_up_at, deadline, manifest.parent / EDIT_LOCK)):
                 action()
             st.manifest = json.loads(manifest.read_text(encoding="utf-8"))
         except FolderBusy as e:
@@ -714,9 +739,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             start, end = parsed
             status = HTTPStatus.PARTIAL_CONTENT
-        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        ext = Path(name).suffix.lower()
+        ctype = TEXT_TYPES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"
         self.send_response(status)
-        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Type", f"{ctype}; charset=utf-8" if ext in TEXT_TYPES else ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Cache-Control", "no-cache")
