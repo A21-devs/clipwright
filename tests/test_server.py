@@ -331,6 +331,40 @@ def test_headers_that_never_finish_close_the_connection(srv, monkeypatch: pytest
     assert time.perf_counter() - t < 3
 
 
+def test_headers_sent_a_byte_at_a_time_still_time_out(srv, monkeypatch: pytest.MonkeyPatch):
+    # every byte is well within the socket timeout, the deadline is for the request line and
+    # headers together (#187)
+    monkeypatch.setattr(server, "REQUEST_SECONDS", 0.5)
+    head = b"GET /api/jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Slow: " + b"a" * 200
+    with socket.create_connection(srv, timeout=5) as c:
+        t = time.perf_counter()
+        closed = False
+        for b in head:
+            try:
+                c.sendall(bytes([b]))
+            except OSError:  # the server closed it and Windows answered the next byte with a reset
+                closed = True
+                break
+            if select.select([c], [], [], 0.1)[0]:
+                try:
+                    closed = c.recv(100) == b""
+                except OSError:
+                    closed = True
+                break
+        took = time.perf_counter() - t
+    assert closed
+    assert took < 2  # sending all of it would take over 20 s
+
+
+def test_slow_headers_within_the_limit_are_fine(srv, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(server, "REQUEST_SECONDS", 2.0)
+    with socket.create_connection(srv, timeout=5) as c:
+        for part in (b"GET /api/jobs HTTP/1.1\r\n", b"Host: 127.0.0.1\r\n", b"\r\n"):
+            c.sendall(part)
+            time.sleep(0.3)
+        assert c.recv(100).startswith(b"HTTP/1.0 200")
+
+
 def test_a_slow_body_within_the_limit_is_fine(srv, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(server, "REQUEST_SECONDS", 2.0)
     v = tmp_path / "a.mp4"

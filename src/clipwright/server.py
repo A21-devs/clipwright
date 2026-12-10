@@ -18,11 +18,13 @@ Endpoints:
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import mimetypes
 import queue
 import re
+import socket
 import threading
 import time
 import traceback
@@ -450,18 +452,56 @@ def _relayout(manifest: Path, n: int, layout: str, log: Callable[[str], None]) -
     return rerender_clip(manifest, n, clip["start"], clip["end"], log=log, layout=layout)
 
 
+class _DeadlineReader(io.RawIOBase):
+    """The handler's socket, read with the handler's header deadline: while one is set, every
+    recv waits only for what's left of it, and one past it raises TimeoutError, which
+    handle_one_request turns into closing the connection."""
+
+    def __init__(self, handler: Handler) -> None:
+        self._handler = handler
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        sock: socket.socket = self._handler.connection
+        deadline = self._handler._header_deadline
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("the request line and headers took too long")
+            sock.settimeout(remaining)
+        return sock.recv_into(buffer)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "clipwright"
     app: App  # set on the subclass made by make_server
     _body_read = False  # whether this request's body has been read (or dropped), see _discard_body
 
+    _header_deadline: float | None = None  # monotonic time the request line and headers must be in by
+
     def setup(self) -> None:
         super().setup()
-        # each read of the request line and headers times out (handle_one_request then just closes
-        # the connection). That's per read, not in total: the stdlib reads headers a line at a time
-        # with no hook for a deadline. The body has a deadline for all of it in _read_body.
-        # _send_file lifts the timeout.
+        # each read times out after REQUEST_SECONDS (handle_one_request then just closes the
+        # connection). The stdlib reads the request line and headers a line at a time, so that alone
+        # would let a client sending a byte every few seconds hold the thread forever: rfile reads
+        # through _DeadlineReader, which also gives the request line and headers REQUEST_SECONDS in
+        # all. The body has its own deadline in _read_body. _send_file lifts the timeout.
         self.connection.settimeout(REQUEST_SECONDS)
+        self.rfile = io.BufferedReader(_DeadlineReader(self))
+
+    def handle_one_request(self) -> None:
+        self._header_deadline = time.monotonic() + REQUEST_SECONDS
+        super().handle_one_request()
+
+    def parse_request(self) -> bool:
+        try:
+            return super().parse_request()
+        finally:
+            # the headers are in (or failed), from here the body's own deadline applies
+            self._header_deadline = None
+            self.connection.settimeout(REQUEST_SECONDS)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
         pass  # the default prints every request, including each Range chunk of a playing video
