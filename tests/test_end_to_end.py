@@ -103,7 +103,7 @@ def three_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 
     tmp = tmp_path_factory.mktemp("cached")
     src = tmp / "long.mp4"
-    make_video(src)
+    make_video(src, cuts=True)  # so the cached cut times are compared, not two empty lists
 
     def job(out: str, cache: bool = True) -> Job:
         return Job(source=src, out_dir=tmp / out, clips=Options(count=2, min_len=15, max_len=25),
@@ -164,6 +164,7 @@ def test_cache_gives_back_what_the_fresh_analysis_found(three_runs: dict[str, An
     # loudness and motion are saved rounded to 2 decimals (#152)
     assert saved[0] == pytest.approx(list(db), abs=0.005)
     assert saved[1] is (float(max(db)) <= audio.SILENCE_DB + 1.0)
+    assert len(cuts) >= 2  # the two hard cuts make_video(cuts=True) puts in
     assert store.get_cuts(scenes.THRESHOLD, scenes.FPS) == cuts
     assert store.get_motion(scenes.FPS) == pytest.approx(list(moved.energy), abs=0.005)
 
