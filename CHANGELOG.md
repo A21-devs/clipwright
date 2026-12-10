@@ -21,6 +21,7 @@ Changed:
 - Re-rendering a clip burns its current title in as the hook (#183)
 - Long videos are transcribed a window at a time, cut at quiet points (#178, #182), and the audio is decoded as a stream instead of held whole in memory (#158)
 - Windows where nothing moves or sounds are left out, and a run says when fewer than `-n` clips are worth keeping instead of padding with a frozen screen (#204, #205)
+- A video whose audio track is pure silence (Roblox recordings, muted OBS tracks) skips the loudness passes, about 1.3s a clip, on runs and re-renders (#195)
 - Scene cuts and motion come from one decode (#137), and a follow or speaker clip's scene cuts are moved onto their real frames in one ffmpeg run instead of one per cut (#216)
 - A run renders to temp names, so a stopped run keeps the previous clips (#162)
 - A link only waits for another download into the same folder when it's the same video, so `serve` and the MCP server download different videos at the same time (#225)

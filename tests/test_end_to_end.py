@@ -226,3 +226,33 @@ def test_a_short_video_says_the_clips_dont_fit(tmp_path: Path):
     manifest = json.loads(run(job, log=logs.append).read_text())
     assert f"only {len(manifest['clips'])} clip" in "\n".join(logs)
     assert any(m.endswith("fit, not 3") for m in logs) and not any("worth keeping" in m for m in logs)
+
+
+def test_a_silent_track_skips_the_loudness_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # every pass on a silent track ends in "nothing to normalize", about 2s a clip on a real
+    # recording (#195). The clip keeps its silent audio stream, and a re-render skips them too
+    from clipwright import render
+    from clipwright.pipeline import rerender_clip
+
+    calls: list[tuple[float, float]] = []
+    real = render.measure
+
+    def counting(info: Any, start: float, end: float, *args: Any, **kwargs: Any) -> float | None:
+        calls.append((start, end))
+        return real(info, start, end, *args, **kwargs)
+
+    monkeypatch.setattr(render, "measure", counting)
+    src = tmp_path / "silent.mp4"
+    frozen_after(src, 60, 60)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=2, min_len=15, max_len=25),
+              render=RenderOptions(encoder="libx264"), captions=False, cache=False)
+    logs: list[str] = []
+    path = run(job, log=logs.append)
+    data = json.loads(path.read_text())
+    assert any("audio track is silent" in m for m in logs)
+    assert calls == []
+    assert data["render"]["normalize_audio"] is False
+    clip = probe(path.parent / data["clips"][0]["file"])
+    assert clip.has_audio
+    rerender_clip(path, 1, data["clips"][0]["start"] + 1, data["clips"][0]["end"], log=logs.append)
+    assert calls == []

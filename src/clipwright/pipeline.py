@@ -92,6 +92,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
     store = cache.AnalysisCache(info.path) if job.cache else None
     pcm = None
     sound = False  # an audio track that isn't pure silence
+    silent = False  # an audio track that is
     # --jumpcut's 50 ms curve over the whole track, for its pauses (jumpcut.track_dead_air)
     fine: npt.NDArray[np.float64] | None = None
     pauses: list[tuple[float, float]] | None = [] if job.render.jumpcut else None
@@ -221,6 +222,7 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         # so those are left out and segment.is_dead counts them as unknown
         still=(raw_motion < motion.STILL)[:int(len(energy) / scenes.FPS / job.hop)],
         pauses=None if pauses is None else tuple(pauses),
+        silent_audio=silent,
     )
     log(f"analysis done in {time.perf_counter() - t:.1f}s ({len(cuts)} cuts, {len(words)} words)")
     return sig, words
@@ -553,6 +555,10 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
         log(f"only {some} worth keeping, not {job.clips.count} ({dead:.0%} of the video is a still screen "
             "with no speech or sound)" if dead >= 0.25 else f"only {some} fit, not {job.clips.count}")
 
+    if sig.silent_audio and job.render.normalize_audio:
+        # every loudness pass on a silent track ends in "nothing to normalize" (about 2s a clip).
+        # Saved in the manifest like this too, so re-renders skip them as well
+        job = replace(job, render=replace(job.render, normalize_audio=False))
     out_dir = job.out_dir or info.path.with_name(f"{info.path.stem}_shorts")
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = info.path.stem
