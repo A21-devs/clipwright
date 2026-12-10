@@ -662,7 +662,8 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
         # otherwise ffprobe fails and all you get is its command line
         raise ValueError(f"the original video is gone ({source}), was it moved or renamed?")
     info = probe(source)
-    hook = clip_hook(entry) if opts.hook else None
+    # a hook quoted from the transcript is picked again from the new range, like run() picks it (#185)
+    hook = clip_hook(entry, words or None, start, end) if opts.hook else None
     log(f"re-rendering {entry['file']}: {start:.1f}s - {end:.1f}s, {opts.layout} layout")
     try:
         r = _render_one(info, words, start, end, out_dir, base, opts, suffix=".tmp", log=log,
@@ -691,7 +692,12 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
     if layout is not None:
         entry["layout"] = layout
     if hook:
+        if hook != entry.get("hook"):
+            log(f"hook: {hook}")
         entry["hook"] = hook
+    elif opts.hook and entry.pop("hook", None):
+        # nothing said early in the new range: the old line isn't in the clip
+        log(f"no hook: nothing is said in the first half of {start:.1f}s - {end:.1f}s")
     if moved and data.get("explain"):
         _redraw_report(out_dir, data, log)
     _write_manifest(manifest, data)
@@ -729,11 +735,18 @@ def _redraw_report(out_dir: Path, data: dict[str, Any], log: Log) -> None:
         log(f"couldn't remove {report.name} ({e.strerror or e}), it still shows this clip's old range")
 
 
-def clip_hook(entry: dict[str, Any]) -> str | None:
+def clip_hook(entry: dict[str, Any], words: Sequence[transcribe.Word] | None = None,
+              start: float | None = None, end: float | None = None) -> str | None:
     """The hook a --hook clip should show: its title when it has one (a run with --copy, or one
-    written later on the review page), like run() does, otherwise the hook it was rendered with."""
+    written later on the review page), like run() does. Otherwise, with the transcript and the
+    clip's range, the opening line hook_text picks from that range (None when nothing is said in
+    its first half). Without them, the hook it was rendered with."""
     title = (entry.get("copy") or {}).get("title")
-    return str(title) if title else entry.get("hook")
+    if title:
+        return str(title)
+    if words is not None and start is not None and end is not None:
+        return hook_text(words, start, end)
+    return entry.get("hook")
 
 
 def _saved_cuts(source: Path) -> list[float]:
