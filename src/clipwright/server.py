@@ -72,9 +72,11 @@ MODEL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 # ollama tags (qwen2.5:7b) and OpenAI-style ids (org/model) are wider than whisper names
 COPY_MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
 # what a browser opens from a run folder as a document that can run scripts
-# Files clipwright writes as UTF-8 text, by extension. Without a charset a browser showing one
-# guesses, and Edge guesses windows-1252, which garbles anything outside ASCII (#184). Fixed here
-# rather than taken from mimetypes, which reads the system's table: Windows maps .ass to audio/aac.
+# The extensions of the files clipwright writes as UTF-8 text. It goes by extension only, so another
+# file with one of these in a shared -o folder is labelled UTF-8 too; the page never links those.
+# Without a charset a browser showing one guesses, and Edge guesses windows-1252, which garbles
+# anything outside ASCII (#184). Fixed here rather than taken from mimetypes, which reads the
+# system's table: Windows maps .ass to audio/aac.
 TEXT_TYPES = {".txt": "text/plain", ".srt": "text/plain", ".ass": "text/plain", ".json": "application/json",
               ".html": "text/html"}
 DOCUMENT_TYPES = frozenset({"text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml"})
