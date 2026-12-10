@@ -237,7 +237,7 @@ def rerender_clip(manifest: str, n: int, start: float | None = None, end: float 
                   check: Check | None = None) -> dict[str, Any]:
     """Re-renders clip n (1-based, as in list_clips) of a finished run and returns it updated.
     start/end are seconds in the source video and default to the clip's current range. layout
-    (blur, crop, follow, speaker, fit) changes this clip only and is kept for later re-renders."""
+    changes this clip only and is kept for later re-renders."""
     path = _manifest_path(manifest)
     if start is None and end is None and layout is None:
         raise ToolError("nothing to change: give start/end, layout, or both")
@@ -266,6 +266,62 @@ def rerender_clip(manifest: str, n: int, start: float | None = None, end: float 
     return result
 
 
+def _arguments(rows: list[tuple[str, str]]) -> str:
+    return "\n\nArguments:\n" + "\n".join(f"- {name}: {text}" for name, text in rows)
+
+
+def make_clips_description() -> str:
+    """make_clips' docstring plus what each argument takes. The agent only sees names and types
+    from the signature, so without this it guesses values and reads parse_job's error. Built from
+    the same constants the CLI and parse_job use, so a new layout or platform shows up here too."""
+    from . import copywriting, keywords
+    from .captions import STYLES
+    from .platforms import DEFAULT_MAX, DEFAULT_MIN, PLATFORMS
+    from .render import ASPECTS, LAYOUTS
+    from .server import MAX_COUNT
+
+    platforms = ", ".join(f"{k} ({p.min_len:g}-{p.max_len:g}s)" for k, p in PLATFORMS.items())
+    backends = ", ".join(copywriting.BACKENDS)
+    rows = [
+        ("video", "path to a local video file, or a link (YouTube, Twitch, ...)"),
+        ("count", f"how many clips, 1-{MAX_COUNT} (default 6)"),
+        ("platform", f"sets the clip lengths and frame for one of: {platforms}. "
+                     f"Default: {DEFAULT_MIN:g}-{DEFAULT_MAX:g}s, 9:16"),
+        ("layout", f"one of {', '.join(LAYOUTS)} (default blur). speaker needs OpenCV installed"),
+        ("aspect", f"output frame, one of {', '.join(ASPECTS)}. Default: the platform's, else 9:16"),
+        ("captions", "burn in word-by-word captions (default true). They come from <video name>.srt next to "
+                     "the video, or a link's subtitles, when there are any, else whisper transcribes the audio"),
+        ("caption_style", f"one of {', '.join(STYLES)} (default bold)"),
+        ("model", "whisper model: tiny, base, small, medium or large-v3 (default small)"),
+        ("jumpcut", "cut the pauses out of each clip (default false)"),
+        ("hook", "show a title at the top for the first seconds (default false)"),
+        ("keywords", "comma separated words or phrases; windows where they're said score higher. Matched as "
+                     f"whole words, a trailing {keywords.PREFIX} matches word forms (at least "
+                     f"{keywords.MIN_PREFIX} letters before it). Needs captions=true"),
+        ("pick", f"let an AI pick the clips from the transcript, one of {backends}. Needs captions=true"),
+        ("cache", "reuse the analysis of an earlier run of the same video (default true)"),
+        ("explain", "also write an HTML report of the signals behind the picks (default false)"),
+        ("out", "output folder (default: <video name>_shorts next to the video)"),
+        ("downloads", "where a link is downloaded to (default: Videos/clipwright)"),
+    ]
+    return (make_clips.__doc__ or "") + _arguments(rows)
+
+
+def rerender_clip_description() -> str:
+    """rerender_clip's docstring plus its arguments, see make_clips_description."""
+    from .render import LAYOUTS
+
+    rows = [
+        ("manifest", "path to the run's manifest.json, as make_clips returns it"),
+        ("n", "the clip's number, 1-based, as in list_clips"),
+        ("start", "new start in seconds of the source video (default: the clip's current start)"),
+        ("end", "new end in seconds of the source video (default: the clip's current end)"),
+        ("layout", f"one of {', '.join(LAYOUTS)}. Changes this clip only and is kept for later re-renders. "
+                   "speaker needs OpenCV installed"),
+    ]
+    return (rerender_clip.__doc__ or "") + _arguments(rows)
+
+
 def _reported(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
     """The SDK only shows the agent the message of its own ToolError; anything else becomes
     "Error executing tool make_clips". A missing ffmpeg or a failed render is something the
@@ -291,9 +347,9 @@ def build_server() -> MCPServer:
     except ImportError:
         raise RuntimeError('the MCP server needs the MCP SDK: pip install "clipwright[mcp]"') from None
     server = MCPServer("clipwright", instructions="Cuts long local videos into vertical 9:16 shorts with captions.")
-    server.tool(name="make_clips", description=make_clips.__doc__)(_reported(_make_clips_tool()))
+    server.tool(name="make_clips", description=make_clips_description())(_reported(_make_clips_tool()))
     server.tool()(_reported(list_clips))
-    server.tool(name="rerender_clip", description=rerender_clip.__doc__)(_reported(_rerender_clip_tool()))
+    server.tool(name="rerender_clip", description=rerender_clip_description())(_reported(_rerender_clip_tool()))
     return server
 
 
