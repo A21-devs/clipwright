@@ -535,6 +535,24 @@ def test_explain_report_is_served_sandboxed(srv, video: Path):
     assert "content-security-policy" not in headers
 
 
+@pytest.mark.parametrize(("name", "ctype"), [
+    ("my clip_clip01.txt", "text/plain; charset=utf-8"),
+    ("my clip_clip01.srt", "text/plain; charset=utf-8"),
+    ("my clip_clip01.ass", "text/plain; charset=utf-8"),  # mimetypes on Windows says audio/aac
+    ("my clip_words.json", "application/json; charset=utf-8"),
+    ("my clip_explain.html", "text/html; charset=utf-8"),
+    ("my clip_clip01.TXT", "text/plain; charset=utf-8"),
+    ("my clip_clip01.jpg", "image/jpeg"),
+])
+def test_text_files_are_served_as_utf8(srv, video: Path, name: str, ctype: str):
+    job_id = finished_job(srv, video)
+    text = "T\u00edtulo r\u00e1pido \u2014 ok"
+    (video.with_name("my clip_shorts") / name).write_text(text, encoding="utf-8")
+    status, headers, data = request(srv, "GET", f"/api/jobs/{job_id}/files/{name.replace(' ', '%20')}")
+    assert status == 200 and headers["content-type"] == ctype
+    assert data.decode("utf-8") == text
+
+
 def test_review_page_card_layouts_come_from_the_form(srv):
     import re
 
