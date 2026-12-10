@@ -680,9 +680,12 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
     if layout is not None:
         entry["layout"] = layout
     if hook:
+        if hook != entry.get("hook"):
+            log(f"hook: {hook}")
         entry["hook"] = hook
-    elif opts.hook:
-        entry.pop("hook", None)  # nothing said early in the new range: the old line isn't in the clip
+    elif opts.hook and entry.pop("hook", None):
+        # nothing said early in the new range: the old line isn't in the clip
+        log(f"no hook: nothing is said in the first half of {start:.1f}s - {end:.1f}s")
     if moved and data.get("explain"):
         _redraw_report(out_dir, data, log)
     _write_manifest(manifest, data)

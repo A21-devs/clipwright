@@ -380,12 +380,19 @@ def test_a_trimmed_clip_without_a_title_picks_its_hook_again(tmp_path: Path, mon
     data["clips"][1]["hook"] = "no way he did that."
     manifest.write_text(json.dumps(data))
     hooks = _capture_hooks(monkeypatch)
+    lines: list[str] = []
     # the start moved past that sentence: the hook comes from what's said at the new start
-    assert rerender_clip(manifest, 2, 29.5, 36, log=lambda _m: None)["hook"] == "then this happened instead."
+    assert rerender_clip(manifest, 2, 29.5, 36, log=lines.append)["hook"] == "then this happened instead."
+    assert lines[-1] == "hook: then this happened instead."
+    # a layout change over the same range keeps it, and says nothing about it
+    before = len(lines)
+    rerender_clip(manifest, 2, 29.5, 36, log=lines.append, layout="crop")
+    assert not any(ln.startswith("hook") for ln in lines[before:])
     # nothing said in the first half of this range: no hook rather than a line from elsewhere
-    entry = rerender_clip(manifest, 2, 36, 50, log=lambda _m: None)
+    entry = rerender_clip(manifest, 2, 36, 50, log=lines.append)
     assert "hook" not in entry and "hook" not in json.loads(manifest.read_text())["clips"][1]
-    assert hooks[::2] == ["then this happened instead.", None]
+    assert lines[-1] == "no hook: nothing is said in the first half of 36.0s - 50.0s"
+    assert hooks[::2] == ["then this happened instead.", "then this happened instead.", None]
 
 
 def test_a_titled_clip_keeps_its_title_as_the_hook_after_a_trim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
