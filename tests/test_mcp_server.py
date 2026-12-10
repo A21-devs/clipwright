@@ -589,3 +589,54 @@ def test_list_clips_has_the_explain_report(tmp_path: Path):
     data["explain"] = None
     m.write_text(json.dumps(data), encoding="utf-8")
     assert list_clips(str(m))["explain"] is None
+
+
+def _described(description: str) -> dict[str, str]:
+    rows = description.split("\nArguments:\n", 1)[1].splitlines()
+    return dict(row[2:].split(": ", 1) for row in rows)
+
+
+@pytest.mark.parametrize("fn", ["make_clips", "rerender_clip"])
+def test_tool_descriptions_cover_every_argument(fn: str):
+    # an agent sees names and types from the signature, the values only from the description (#200)
+    import inspect
+
+    from clipwright import mcp_server
+
+    described = _described(getattr(mcp_server, f"{fn}_description")())
+    params = [p for p in inspect.signature(getattr(mcp_server, fn)).parameters if p not in ("report", "check")]
+    assert sorted(described) == sorted(params)
+
+
+def test_make_clips_description_lists_the_values_parse_job_takes():
+    import re
+
+    from clipwright import copywriting
+    from clipwright.captions import STYLES
+    from clipwright.keywords import MIN_PREFIX
+    from clipwright.mcp_server import make_clips_description, rerender_clip_description
+    from clipwright.platforms import PLATFORMS
+    from clipwright.render import ASPECTS, LAYOUTS
+    from clipwright.transcribe import MODEL_MB
+
+    d = _described(make_clips_description())
+    listed = lambda text: re.search(r"one of ([^.(]+?)(?: \(default|\.|$)", text).group(1).split(", ")  # noqa: E731
+    assert listed(d["layout"]) == list(LAYOUTS)
+    assert listed(d["aspect"]) == list(ASPECTS)
+    assert listed(d["caption_style"]) == list(STYLES)
+    assert listed(d["pick"]) == list(copywriting.BACKENDS)
+    assert re.findall(r"(\w+) \([\d.]+-[\d.]+s\)", d["platform"]) == list(PLATFORMS)
+    assert f"at least {MIN_PREFIX} letters" in d["keywords"] and "captions=true" in d["keywords"]
+    assert "captions=true" in d["pick"]
+    for model in re.findall(r"[\w.-]+(?=,| or| \()", d["model"].split(": ", 1)[-1]):
+        assert model in MODEL_MB, model
+    assert listed(_described(rerender_clip_description())["layout"]) == list(LAYOUTS)
+
+
+def test_server_sends_the_argument_descriptions():
+    pytest.importorskip("mcp")
+    from clipwright.mcp_server import build_server, make_clips_description, rerender_clip_description
+
+    tools = {t.name: t for t in asyncio.run(build_server().list_tools())}
+    assert tools["make_clips"].description == make_clips_description()
+    assert tools["rerender_clip"].description == rerender_clip_description()
