@@ -72,6 +72,11 @@ MODEL_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 # ollama tags (qwen2.5:7b) and OpenAI-style ids (org/model) are wider than whisper names
 COPY_MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
 # what a browser opens from a run folder as a document that can run scripts
+# Files clipwright writes as UTF-8 text, by extension. Without a charset a browser showing one
+# guesses, and Edge guesses windows-1252, which garbles anything outside ASCII (#184). Fixed here
+# rather than taken from mimetypes, which reads the system's table: Windows maps .ass to audio/aac.
+TEXT_TYPES = {".txt": "text/plain", ".srt": "text/plain", ".ass": "text/plain", ".json": "application/json",
+              ".html": "text/html"}
 DOCUMENT_TYPES = frozenset({"text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml"})
 
 
@@ -696,9 +701,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             start, end = parsed
             status = HTTPStatus.PARTIAL_CONTENT
-        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        ext = Path(name).suffix.lower()
+        ctype = TEXT_TYPES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"
         self.send_response(status)
-        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Type", f"{ctype}; charset=utf-8" if ext in TEXT_TYPES else ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Cache-Control", "no-cache")
