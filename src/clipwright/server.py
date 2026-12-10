@@ -65,8 +65,9 @@ DRAIN_MAX = 1024 * 1024
 DRAIN_SECONDS = 2.0  # and gives up after this long, a client that never sends its body gets the error anyway
 LOG_LINES = 200
 CHUNK = 256 * 1024
-# how long a client gets to send its request line, headers and body. Without a limit a client
-# that dies mid-request (or the MCP server killed while posting) leaves a thread blocked forever.
+# how long a client gets to send its request line and headers, and then again its body (so a
+# request can take up to twice this). Without a limit a client that dies mid-request (or the MCP
+# server killed while posting) leaves a thread blocked forever.
 REQUEST_SECONDS = 10.0
 KEEP_WAIT = 2.0  # seconds a keep/drop waits for another edit of the same job to finish
 # seconds saving a written title waits for another edit (a re-render takes the length of an ffmpeg run).
