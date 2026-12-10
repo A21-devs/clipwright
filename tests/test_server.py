@@ -436,6 +436,23 @@ def test_review_page(srv):
     assert request(srv, "GET", "/", headers={"Host": "evil.example"})[0] == 403
 
 
+@pytest.mark.parametrize("opencv", [True, False])
+def test_info_lists_the_layouts_this_install_can_render(srv, monkeypatch: pytest.MonkeyPatch, opencv: bool):
+    from clipwright import speaker
+    from clipwright.render import LAYOUTS
+
+    monkeypatch.setattr(speaker, "available", lambda: opencv)
+    status, headers, body = request(srv, "GET", "/api/info")
+    assert status == 200 and headers["content-type"] == "application/json"
+    layouts = json.loads(body)["layouts"]
+    assert [x["name"] for x in layouts] == list(LAYOUTS)
+    off = {x["name"]: x["why"] for x in layouts if not x["available"]}
+    assert all(x["why"] is None for x in layouts if x["available"])
+    assert off == ({} if opencv else {"speaker": 'the speaker layout needs OpenCV: pip install "clipwright[speaker]"'})
+    assert request(srv, "POST", "/api/info", {})[0] == 404
+    assert request(srv, "GET", "/api/info", headers={"Host": "evil.example"})[0] == 403
+
+
 def test_review_page_cards_take_the_run_frame(srv):
     import re
     body = request(srv, "GET", "/")[2].decode("utf-8")

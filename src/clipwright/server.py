@@ -8,6 +8,7 @@ own machine, but it still refuses the two ways a web page could poke at it from 
 
 Endpoints:
   GET  /                               the review page (web/index.html)
+  GET  /api/info                      what this install can do: {"layouts": [{"name", "available", "why"}]}
   GET  /api/jobs                      all jobs, newest first
   POST /api/jobs                       {"video": path, ...options} -> {"id": ...}
   GET  /api/jobs/<id>                  state, stage, fraction, log tail, manifest or error
@@ -50,7 +51,7 @@ from .pipeline import (
     save_clip_copy,
 )
 from .platforms import aspect_for, lengths
-from .render import ASPECTS, RenderOptions
+from .render import ASPECTS, LAYOUTS, RenderOptions
 from .segment import Options
 from .subtitles import sidecar
 
@@ -391,6 +392,21 @@ class App:
             self._fail(st, e)
 
 
+def info() -> dict[str, Any]:
+    """GET /api/info: which layouts this install can render, so the page can grey out the ones
+    that would only fail after the click (speaker without OpenCV). `why` is check_layout's message
+    for one that can't, null otherwise."""
+    layouts: list[dict[str, Any]] = []
+    for name in LAYOUTS:
+        try:
+            check_layout(name)
+            why = None
+        except ValueError as e:
+            why = str(e)
+        layouts.append({"name": name, "available": why is None, "why": why})
+    return {"layouts": layouts}
+
+
 def _give_up_at(deadline: float) -> None:
     if time.monotonic() >= deadline:
         raise FolderBusy("another clipwright process (the MCP server?) is editing this run, try again in a moment")
@@ -533,6 +549,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if method == "GET" and parts in ([], ["index.html"]):
                 self._send_page()
+            elif method == "GET" and parts == ["api", "info"]:
+                self._send_json(HTTPStatus.OK, info())
             elif method == "GET" and parts == ["api", "jobs"]:
                 jobs = sorted(self.app.jobs.values(), key=lambda s: s.created, reverse=True)
                 self._send_json(HTTPStatus.OK, [s.to_json(log_lines=0) for s in jobs])
