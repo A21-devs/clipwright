@@ -13,82 +13,94 @@ from clipwright import folderlock
 
 # A second Python process that downloads through download.download with yt-dlp replaced by a
 # slow fake, and logs when it was inside. Same as serve and `clipwright mcp` both fetching a link.
+# Each child writes its own log file: appends from two processes to one file aren't atomic on
+# Windows and a line can be lost (#237). And each waits until the other has started too, so a slow
+# Python start-up on CI can't put one download entirely before the other.
 CHILD = textwrap.dedent("""
     import sys, time
     from pathlib import Path
     from clipwright import download
 
-    folder, log, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+    folder, logs, name = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
     url = sys.argv[4] if len(sys.argv) > 4 else "https://example.com/v"
+    log = logs / f"{name}.log"
+
+    def write(line):
+        with open(log, "a") as f:
+            f.write(line + "\\n")
 
     def fake_ytdlp(url, folder, log_, on_progress, subtitles):
         video = folder / f"Talk [{url.rsplit('=', 1)[-1] if '=' in url else 'abc'}].mp4"
-        with open(log, "a") as f:
-            f.write(f"{name} in {time.time()} {'reuse' if video.exists() else 'fetch'}\\n")
+        write(f"{name} in {time.time()} {'reuse' if video.exists() else 'fetch'}")
         if not video.exists():
             part = video.with_name(video.name + ".part")
             part.write_bytes(b"x")
             time.sleep(1.0)  # yt-dlp writing the .part file
             part.replace(video)
-        with open(log, "a") as f:
-            f.write(f"{name} out {time.time()}\\n")
+        write(f"{name} out {time.time()}")
         return video
 
     download.available = lambda: True
     download._download = fake_ytdlp
     # what yt-dlp's extractors say for these links, without needing yt-dlp installed
     download.video_key = lambda u: "Youtube-" + u.rsplit("=", 1)[-1] if "=" in u else None
+    (logs / f"{name}.ready").write_text("")
+    deadline = time.monotonic() + 30
+    while len(list(logs.glob("*.ready"))) < 2:
+        assert time.monotonic() < deadline, "the other child never started"
+        time.sleep(0.01)
     waited = []
     download.download(url, folder, log=lambda m: None, on_wait=lambda: waited.append(1))
-    with open(log, "a") as f:
-        f.write(f"{name} waited {len(waited)}\\n")
+    write(f"{name} waited {len(waited)}")
 """)
 
 
-def test_two_processes_download_into_one_folder_one_at_a_time(tmp_path: Path):
-    folder, log = tmp_path / "downloads", tmp_path / "log.txt"
+def _run_two(tmp_path: Path, urls: tuple[str | None, str | None]) -> tuple[list[list[str]], Path]:
+    """Runs two CHILDs ("a" and "b") against one downloads folder and returns their log lines."""
+    folder, logs = tmp_path / "downloads", tmp_path / "logs"
     folder.mkdir()
-    procs = [subprocess.Popen([sys.executable, "-c", CHILD, str(folder), str(log), name]) for name in ("a", "b")]
+    logs.mkdir()
+    procs = [subprocess.Popen([sys.executable, "-c", CHILD, str(folder), str(logs), name] + ([url] if url else []))
+             for name, url in zip(("a", "b"), urls, strict=True)]
     for p in procs:
         assert p.wait(timeout=60) == 0
-    lines = [line.split() for line in log.read_text().splitlines()]
-    events = sorted((float(t), who, what) for who, what, t, *_ in (ln for ln in lines if ln[1] in ("in", "out")))
+    lines = [line.split() for name in ("a", "b") for line in (logs / f"{name}.log").read_text().splitlines()]
+    assert not [p.name for p in folder.iterdir() if p.suffix == ".lock"]
+    return lines, folder
+
+
+def _events(lines: list[list[str]]) -> list[tuple[float, str, str]]:
+    return sorted((float(t), who, what) for who, what, t, *_ in (ln for ln in lines if ln[1] in ("in", "out")))
+
+
+def _waited(lines: list[list[str]]) -> dict[str, int]:
+    return {ln[0]: int(ln[2]) for ln in lines if ln[1] == "waited"}
+
+
+def test_two_processes_download_into_one_folder_one_at_a_time(tmp_path: Path):
+    lines, folder = _run_two(tmp_path, (None, None))
+    events = _events(lines)
     # in, out, in, out: never both inside
     assert [what for _, _, what in events] == ["in", "out", "in", "out"]
     assert events[0][1] == events[1][1] and events[2][1] == events[3][1]
     modes = [ln[3] for ln in lines if ln[1] == "in"]
     assert sorted(modes) == ["fetch", "reuse"]  # the second one found the finished file
-    waited = {ln[0]: int(ln[2]) for ln in lines if ln[1] == "waited"}
-    assert sorted(waited.values()) == [0, 1]
+    assert sorted(_waited(lines).values()) == [0, 1]
     assert not (folder / ".clipwright-download.lock").exists()
     assert sorted(p.name for p in folder.iterdir()) == ["Talk [abc].mp4"]
 
 
-def _run_two(tmp_path: Path, urls: tuple[str, str]) -> tuple[list[tuple[float, str, str]], dict[str, int]]:
-    folder, log = tmp_path / "downloads", tmp_path / "log.txt"
-    folder.mkdir()
-    procs = [subprocess.Popen([sys.executable, "-c", CHILD, str(folder), str(log), name, url])
-             for name, url in zip(("a", "b"), urls, strict=True)]
-    for p in procs:
-        assert p.wait(timeout=60) == 0
-    lines = [line.split() for line in log.read_text().splitlines()]
-    events = sorted((float(t), who, what) for who, what, t, *_ in (ln for ln in lines if ln[1] in ("in", "out")))
-    waited = {ln[0]: int(ln[2]) for ln in lines if ln[1] == "waited"}
-    assert not [p.name for p in folder.iterdir() if p.suffix == ".lock"]
-    return events, waited
-
-
 def test_two_links_to_one_video_take_turns(tmp_path: Path):
-    events, waited = _run_two(tmp_path, ("https://m.youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=abc"))
-    assert [what for _, _, what in events] == ["in", "out", "in", "out"]
-    assert sorted(waited.values()) == [0, 1]
+    lines, _ = _run_two(tmp_path, ("https://m.youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=abc"))
+    assert [what for _, _, what in _events(lines)] == ["in", "out", "in", "out"]
+    assert sorted(_waited(lines).values()) == [0, 1]
 
 
 def test_two_different_videos_download_at_once(tmp_path: Path):
-    events, waited = _run_two(tmp_path, ("https://www.youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=xyz"))
-    # each fake download takes 1s, so both being inside at the same time shows they overlapped
-    assert [what for _, _, what in events][:2] == ["in", "in"]
-    assert waited == {"a": 0, "b": 0}
+    lines, _ = _run_two(tmp_path, ("https://www.youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=xyz"))
+    # both start their 1 s fake download together, so both being inside at once shows they overlapped
+    assert [what for _, _, what in _events(lines)][:2] == ["in", "in"]
+    assert _waited(lines) == {"a": 0, "b": 0}
 
 
 def test_lock_file_is_removed_after_an_error(tmp_path: Path):
