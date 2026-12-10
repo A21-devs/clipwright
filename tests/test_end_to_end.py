@@ -243,7 +243,7 @@ def test_a_silent_track_skips_the_loudness_passes(tmp_path: Path, monkeypatch: p
 
     monkeypatch.setattr(render, "measure", counting)
     src = tmp_path / "silent.mp4"
-    frozen_after(src, 60, 60)
+    frozen_after(src, 50, 60)
     job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=2, min_len=15, max_len=25),
               render=RenderOptions(encoder="libx264"), captions=False, cache=False)
     logs: list[str] = []
