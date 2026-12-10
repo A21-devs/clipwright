@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import select
 import shutil
 import socket
@@ -831,7 +832,10 @@ def test_page_edit_is_409_while_another_process_edits(srv, tmp_path: Path, monke
         for body in ({"start": 9, "end": 15}, {"layout": "crop"}, {"keep": True}):
             t = time.monotonic()
             status, _, data = request(srv, "POST", f"/api/jobs/{job_id}/clips/1", body)
-            assert status == 409 and "another clipwright process" in json.loads(data)["error"], body
+            error = json.loads(data)["error"]
+            assert status == 409 and "another clipwright process is writing to this run" in error, body
+            # it's us holding it here, so it names this process and how long until it counts as stale
+            assert f"process {os.getpid()} on " in error and "counts as stale in 12" in error
             # keep waits a moment for a quick edit to finish, the others give up at once
             assert time.monotonic() - t < (1.5 if "keep" in body else 0.5)
     # the job's own lock was let go each time, and the run can be edited again

@@ -1,6 +1,7 @@
 """folderlock: one holder at a time, across processes."""
 
 import os
+import socket
 import subprocess
 import sys
 import textwrap
@@ -106,7 +107,7 @@ def test_two_different_videos_download_at_once(tmp_path: Path):
 def test_lock_file_is_removed_after_an_error(tmp_path: Path):
     lock = tmp_path / "x.lock"
     with pytest.raises(RuntimeError), folderlock.hold(lock):
-        assert lock.read_text().strip() == str(os.getpid())
+        assert lock.read_text().split()[0] == str(os.getpid())
         raise RuntimeError("download failed")
     assert not lock.exists()
 
@@ -119,8 +120,52 @@ def test_a_stale_lock_is_taken_over(tmp_path: Path):
     waits: list[int] = []
     t = time.perf_counter()
     with folderlock.hold(lock, on_wait=lambda: waits.append(1)):
-        assert lock.read_text().strip() == str(os.getpid())
+        assert lock.read_text().split()[0] == str(os.getpid())
     assert waits == [] and time.perf_counter() - t < 1.0
+
+
+def _dead_pid() -> int:
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    return p.pid
+
+
+def test_a_lock_whose_holder_died_is_taken_over_at_once(tmp_path: Path):
+    lock = tmp_path / "x.lock"
+    # fresh: the heartbeat alone would wait 120 s
+    lock.write_text(f"{_dead_pid()} {socket.gethostname()}/{sys.platform}\n")
+    waits: list[int] = []
+    t = time.perf_counter()
+    with folderlock.hold(lock, on_wait=lambda: waits.append(1)):
+        assert lock.read_text().split() == [str(os.getpid()), f"{socket.gethostname()}/{sys.platform}"]
+    assert waits == [] and time.perf_counter() - t < 1.0
+
+
+@pytest.mark.parametrize("content", ["{pid} {host}/{plat}\n", "{dead} other-machine/{plat}\n",
+                                     "{dead} {host}/other-platform\n", "{dead} {host}\n", "{dead}\n", "",
+                                     "garbage here\n"])
+def test_a_fresh_lock_is_only_taken_over_from_a_dead_holder_here(tmp_path: Path, content: str):
+    """A running holder, a holder on another machine (a shared folder) or platform (WSL has the
+    Windows machine name) and a file without both fields all wait for the heartbeat to go stale."""
+    lock = tmp_path / "x.lock"
+    lock.write_text(content.format(pid=os.getppid(), host=socket.gethostname(), plat=sys.platform, dead=_dead_pid()))
+    assert not folderlock.holder_gone(lock)
+    assert not folderlock._is_stale(lock, time.time())
+
+
+def test_holder_and_stale_in(tmp_path: Path):
+    lock = tmp_path / "x.lock"
+    assert folderlock.holder(lock) is None and folderlock.stale_in(lock) is None
+    with folderlock.hold(lock):
+        assert folderlock.holder(lock) == (os.getpid(), f"{socket.gethostname()}/{sys.platform}")
+        left = folderlock.stale_in(lock)
+        assert left is not None and folderlock.STALE_AFTER - 2 < left <= folderlock.STALE_AFTER
+    lock.write_text("1 x\n")
+    old = time.time() - 100
+    os.utime(lock, (old, old))
+    assert folderlock.stale_in(lock) == pytest.approx(folderlock.STALE_AFTER - 100, abs=2)
+    os.utime(lock, (old - 1000, old - 1000))
+    assert folderlock.stale_in(lock) == 0.0
 
 
 def test_waiting_can_be_given_up(tmp_path: Path):
