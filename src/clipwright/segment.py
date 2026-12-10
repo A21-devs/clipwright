@@ -61,6 +61,9 @@ class Signals:
     still: npt.NDArray[np.bool_] | None = None
     # --jumpcut: the video's pauses (jumpcut.track_dead_air), in seconds. None without --jumpcut
     pauses: tuple[tuple[float, float], ...] | None = None
+    # the audio track is there but pure silence (Roblox recordings, muted OBS tracks): render()
+    # has nothing to normalize, so the run skips the loudness passes
+    silent_audio: bool = False
 
     @property
     def duration(self) -> float:
