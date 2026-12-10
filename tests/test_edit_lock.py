@@ -119,7 +119,7 @@ def test_a_new_run_leaves_a_rerenders_temp_files_alone(tmp_path: Path):
     assert proc.wait(30) == 0  # its rename found the temp file
     assert (m.parent / "v_clip01.mp4").read_bytes() == b"new"
     assert not (m.parent / "v_clip02.tmp.ass").exists()  # the killed run's leftover still goes
-    assert lines == ["waiting for a re-render in run to finish"]
+    assert lines == ["waiting for another clipwright process writing to run to finish (a run or a re-render)"]
     assert not (m.parent / pipeline.EDIT_LOCK).exists()
 
 

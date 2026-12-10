@@ -465,10 +465,10 @@ def _remove_temp_clips(out_dir: Path, stem: str) -> None:
 @contextlib.contextmanager
 def _holding_folder(out_dir: Path, log: Log, check: Callable[[], None] | None = None) -> Iterator[None]:
     """Holds the folder's edit lock (EDIT_LOCK) for the `with` block, with a note in the log when
-    a re-render in another process has it. check is called while waiting and may raise to give up
+    another process (a run or a re-render) has it. check is called while waiting and may raise to give up
     (a cancelled MCP call)."""
     def waiting() -> None:
-        log(f"waiting for a re-render in {out_dir.name} to finish")
+        log(f"waiting for another clipwright process writing to {out_dir.name} to finish (a run or a re-render)")
 
     with folderlock.hold(out_dir / EDIT_LOCK, on_wait=waiting, check=check):
         yield
