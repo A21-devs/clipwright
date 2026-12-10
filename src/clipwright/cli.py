@@ -123,6 +123,14 @@ def _stopped(bar: progressbar.Bar | None, msg: str = "stopped") -> int:
     return STOPPED
 
 
+def _stopped_run(out_dir: Path) -> str:
+    """What a stopped run left in its folder: the clips of the last finished run if there was one
+    (its manifest is only written at the end), else nothing."""
+    if (out_dir / "manifest.json").is_file():
+        return f"stopped, {out_dir} still has the clips of the last finished run"
+    return "stopped, no clips were written"
+
+
 # set to show the full traceback of a failed run instead of the one-line error, for bug reports
 DEBUG_ENV = "CLIPWRIGHT_DEBUG"
 # what a run raises for things the user can act on (an offline model, a failed encode, a bad file),
@@ -331,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"(set {DEBUG_ENV}=1 for the full traceback)", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        return _stopped(bar)
+        return _stopped(bar, _stopped_run(job.out_dir or job.source.with_name(f"{job.source.stem}_shorts")))
     finally:
         if bar is not None:
             bar.finish()  # a traceback shouldn't land after half a bar either

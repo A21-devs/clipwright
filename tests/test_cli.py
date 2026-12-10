@@ -186,5 +186,12 @@ def test_ctrl_c_prints_one_line_and_exits_130(tmp_path: Path, capsys, monkeypatc
 
     monkeypatch.setattr(cli, "run", interrupted)
     assert main([str(video), "--no-progress"]) == cli.STOPPED == 130
-    err = capsys.readouterr().err
-    assert err == "stopped\n"
+    assert capsys.readouterr().err == "stopped, no clips were written\n"
+    # a finished run's manifest is only written at the end, so its clips are still there
+    out = tmp_path / "v_shorts"
+    out.mkdir()
+    (out / "manifest.json").write_text("{}")
+    assert main([str(video), "--no-progress"]) == 130
+    assert capsys.readouterr().err == f"stopped, {out} still has the clips of the last finished run\n"
+    assert main([str(video), "--no-progress", "-o", str(tmp_path / "elsewhere")]) == 130
+    assert capsys.readouterr().err == "stopped, no clips were written\n"
