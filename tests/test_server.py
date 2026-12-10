@@ -465,6 +465,7 @@ def test_page_greys_out_layouts_from_info(srv):
     assert re.findall(r'<option value="(\w+)">', select) == list(LAYOUTS)
     assert 'await api("/api/info")' in body
     assert "opt.disabled = !layout.available;" in body and 'opt.title = layout.why || "";' in body
+    assert "`${layout.name} (not installed)`" in body
     # the card select copies the disabled state and the tooltip, and is only built after the list is in
     assert "copy.disabled = opt.disabled;" in body and "copy.title = opt.title;" in body
     assert "loadLayouts().finally(watchFromHash);" in body
