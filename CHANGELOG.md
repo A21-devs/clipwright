@@ -29,6 +29,7 @@ Changed:
 Fixed:
 - Clips were picked from the end of the audio track when it runs on past the last frame (#193)
 - A failed single-video run printed a Python traceback instead of an error line (#194)
+- Ctrl+C during a run printed a KeyboardInterrupt traceback. It now prints `stopped` and exits 130, and in folder mode stops the whole batch (#197)
 - A cancelled MCP call ran to the end and held up the next one (#161)
 - A cancelled MCP call still sent the `--pick` request, and the review page and progress bar sat on a finished transcribe stage while it ran; it's now its own `pick` stage (#227)
 - Two processes (`serve` and the MCP server) could download into the same file, or edit the same run folder, at once (#163, #171)

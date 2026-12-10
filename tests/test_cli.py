@@ -173,3 +173,18 @@ def test_a_failed_encode_shows_the_ffmpeg_tail(tmp_path: Path, capsys, monkeypat
     err = capsys.readouterr().err
     assert "error: ffmpeg failed for v_clip01" in err and "no_such_encoder" in err
     assert "Traceback" not in err
+
+
+def test_ctrl_c_prints_one_line_and_exits_130(tmp_path: Path, capsys, monkeypatch):
+    import clipwright.cli as cli
+
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+
+    def interrupted(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "run", interrupted)
+    assert main([str(video), "--no-progress"]) == cli.STOPPED == 130
+    err = capsys.readouterr().err
+    assert err == "stopped\n"

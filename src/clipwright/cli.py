@@ -109,6 +109,20 @@ def _error(msg: str, bar: progressbar.Bar | None) -> None:
     print(f"error: {msg}", file=sys.stderr)
 
 
+# what a shell returns for a command stopped with Ctrl+C (128 + SIGINT)
+STOPPED = 130
+
+
+def _stopped(bar: progressbar.Bar | None, msg: str = "stopped") -> int:
+    """Ctrl+C: one line instead of a KeyboardInterrupt traceback, with the bar taken off first.
+    A run renders to temp names and only swaps them in at the end, so its folder still has the
+    clips of the last finished run."""
+    if bar is not None:
+        bar.finish()
+    print(msg, file=sys.stderr)
+    return STOPPED
+
+
 # set to show the full traceback of a failed run instead of the one-line error, for bug reports
 DEBUG_ENV = "CLIPWRIGHT_DEBUG"
 # what a run raises for things the user can act on (an offline model, a failed encode, a bad file),
@@ -300,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
         except download.DownloadError as e:
             _error(str(e), bar)
             return 4
+        except KeyboardInterrupt:
+            return _stopped(bar)
     if srt is None and not args.no_captions:
         srt = sidecar(args.video)
     job = job_from_args(args, args.video, args.out, srt, url)
@@ -314,6 +330,8 @@ def main(argv: list[str] | None = None) -> int:
         _error(describe(e), bar)
         print(f"(set {DEBUG_ENV}=1 for the full traceback)", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        return _stopped(bar)
     finally:
         if bar is not None:
             bar.finish()  # a traceback shouldn't land after half a bar either
@@ -356,6 +374,10 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progre
         try:
             manifest = run(job_from_args(args, video, out_dir, srt), log=log,
                            progress=bar.progress if bar is not None else _no_progress)
+        except KeyboardInterrupt:
+            # stops the whole folder, it isn't one failed video to move on from
+            return _stopped(bar, f"stopped at {video.name} ({len(done)} done, {skipped} skipped, "
+                                 f"{failed} failed before it)")
         except ToolMissing as e:
             _error(str(e), bar)
             return 3
