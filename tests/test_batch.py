@@ -113,3 +113,24 @@ def test_json_keeps_the_download_log_off_stdout(tmp_path: Path, monkeypatch: pyt
     out = capsys.readouterr()
     json.loads(out.out)
     assert "downloading 50%" in out.err
+
+
+def test_ctrl_c_stops_the_whole_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                       capsys: pytest.CaptureFixture[str]):
+    for name in ["a.mp4", "b.mp4", "c.mp4"]:
+        (tmp_path / name).write_bytes(b"x")
+    calls: list[Path] = []
+    done = fake_run(calls)
+
+    def run(job: pipeline.Job, log: Any = print, progress: Any = None) -> Path:
+        if job.source.name == "b.mp4":
+            calls.append(job.source)
+            raise KeyboardInterrupt
+        return done(job, log, progress)
+
+    monkeypatch.setattr(cli, "run", run)
+    assert cli.main([str(tmp_path), "--no-captions", "--no-progress"]) == cli.STOPPED
+    assert [p.name for p in calls] == ["a.mp4", "b.mp4"]  # not counted as one failure and moved on to c
+    err = capsys.readouterr().err
+    assert err.endswith("stopped at b.mp4 (1 done, 0 skipped, 0 failed before it)\n")
+    assert "Traceback" not in err
