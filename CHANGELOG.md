@@ -34,6 +34,7 @@ Fixed:
 - Two processes (`serve` and the MCP server) could download into the same file, or edit the same run folder, at once (#163, #171)
 - Starting a run deleted the temp files of a re-render still writing them in the same folder, losing that clip; the run now waits for the re-render to finish first (#226)
 - `serve` could hang a thread on a client that never finished its request, and errors sent before reading the body broke the connection on Windows (#110, #179)
+- A client sending its request line and headers a byte at a time could still hold a `serve` thread forever; they now get 10s in all, like the body (#187)
 - Writing a title on the review page blocked Keep/Drop and re-renders of the other clips while the AI answered (#180)
 - Review page cards were always 9:16, whatever the run's frame (#104)
 - The review page offered the speaker layout on installs without OpenCV, and only said so after the click. It's now greyed out in the form and on the cards, with the install line as its tooltip (#234, #176)
