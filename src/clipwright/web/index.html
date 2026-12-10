@@ -337,7 +337,10 @@ function clipCard(job, manifest, clip, n) {
   const layoutSelect = el("select");
   // same choices as the new-job form, so a layout added there shows up here too
   for (const opt of document.querySelector('select[name="layout"]').options) {
-    layoutSelect.append(new Option(opt.textContent, opt.value));
+    const copy = new Option(opt.textContent, opt.value);
+    copy.disabled = opt.disabled;
+    copy.title = opt.title;
+    layoutSelect.append(copy);
   }
   layoutSelect.value = layout;
   layoutSelect.addEventListener("change", () => { layout = layoutSelect.value; showTimes(); });
@@ -629,8 +632,26 @@ window.addEventListener("hashchange", () => {
   if (location.hash.slice(1) !== currentJob) watchFromHash();
 });
 
-// reopening the page (or refreshing mid-run) picks the job back up
-watchFromHash();
+// layouts this install can't render (speaker without OpenCV) are greyed out with the install line
+// as the tooltip, instead of failing with a 400 after the click. A card whose clip already uses one
+// still shows it as its value. If the request fails, everything stays enabled and the POST says why.
+async function loadLayouts() {
+  const info = await api("/api/info").catch(() => null);
+  const select = document.querySelector('select[name="layout"]');
+  for (const layout of info?.layouts ?? []) {
+    const opt = [...select.options].find((o) => o.value === layout.name);
+    if (!opt) continue;
+    opt.disabled = !layout.available;
+    opt.title = layout.why || "";
+  }
+  if (select.selectedOptions[0]?.disabled) {
+    select.value = [...select.options].find((o) => !o.disabled)?.value ?? select.value;
+  }
+}
+
+// reopening the page (or refreshing mid-run) picks the job back up. The cards copy the form's
+// layout options, so they wait for the layout list
+loadLayouts().finally(watchFromHash);
 </script>
 </body>
 </html>

@@ -454,6 +454,22 @@ def test_info_lists_the_layouts_this_install_can_render(srv, monkeypatch: pytest
     assert request(srv, "GET", "/api/info", headers={"Host": "evil.example"})[0] == 403
 
 
+def test_page_greys_out_layouts_from_info(srv):
+    import re
+
+    from clipwright.render import LAYOUTS
+    body = request(srv, "GET", "/")[2].decode("utf-8")
+    # the form lists every layout the server knows, so /api/info has an option to disable for each
+    select = body[body.index('<select name="layout">'):]
+    select = select[:select.index("</select>")]
+    assert re.findall(r'<option value="(\w+)">', select) == list(LAYOUTS)
+    assert 'await api("/api/info")' in body
+    assert "opt.disabled = !layout.available;" in body and 'opt.title = layout.why || "";' in body
+    # the card select copies the disabled state and the tooltip, and is only built after the list is in
+    assert "copy.disabled = opt.disabled;" in body and "copy.title = opt.title;" in body
+    assert "loadLayouts().finally(watchFromHash);" in body
+
+
 def test_review_page_cards_take_the_run_frame(srv):
     import re
     body = request(srv, "GET", "/")[2].decode("utf-8")
