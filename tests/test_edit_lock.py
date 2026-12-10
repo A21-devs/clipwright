@@ -8,6 +8,7 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from clipwright import mcp_server, pipeline
@@ -113,7 +114,8 @@ def test_a_new_run_leaves_a_rerenders_temp_files_alone(tmp_path: Path):
         assert time.monotonic() < deadline and proc.poll() is None
         time.sleep(0.02)
     lines: list[str] = []
-    pipeline._clear_leftovers(m.parent, "v", lines.append)
+    with pipeline._holding_folder(m.parent, lines.append):
+        pipeline._clear_leftovers(m.parent, "v")
     assert proc.wait(30) == 0  # its rename found the temp file
     assert (m.parent / "v_clip01.mp4").read_bytes() == b"new"
     assert not (m.parent / "v_clip02.tmp.ass").exists()  # the killed run's leftover still goes
@@ -131,8 +133,8 @@ def test_waiting_to_clear_leftovers_can_be_given_up(tmp_path: Path):
     def check() -> None:
         raise Cancelled
 
-    with pipeline.editing(m), pytest.raises(Cancelled):
-        pipeline._clear_leftovers(m.parent, "v", lambda _m: None, check=check)
+    with pipeline.editing(m), pytest.raises(Cancelled), pipeline._holding_folder(m.parent, lambda _m: None, check):
+        pipeline._clear_leftovers(m.parent, "v")
     assert (m.parent / "v_clip01.tmp.mp4").exists()
 
 
@@ -141,7 +143,8 @@ def test_clearing_leftovers_without_a_rerender_doesnt_wait(tmp_path: Path):
     (m.parent / "v_clip01.tmp.mp4").write_text("left by a killed run")
     lines: list[str] = []
     t = time.perf_counter()
-    pipeline._clear_leftovers(m.parent, "v", lines.append)
+    with pipeline._holding_folder(m.parent, lines.append):
+        pipeline._clear_leftovers(m.parent, "v")
     assert time.perf_counter() - t < 0.5 and lines == []
     assert not (m.parent / "v_clip01.tmp.mp4").exists() and not (m.parent / pipeline.EDIT_LOCK).exists()
 
@@ -154,7 +157,61 @@ def test_old_render_temp_files_are_cleared_with_the_leftovers(tmp_path: Path):
     hours_ago = time.time() - 2 * pipeline.RENDER_TEMP_AGE
     for name in (old, "_clipwright_notakey.ass", "_clipwright_0123456789abcdef.srt"):
         os.utime(m.parent / name, (hours_ago, hours_ago))
-    pipeline._clear_leftovers(m.parent, "v", lambda _m: None)
+    pipeline._clear_leftovers(m.parent, "v")
     left = sorted(p.name for p in m.parent.iterdir())
     # a fresh one may belong to another run encoding into a shared folder; names that aren't ours stay
     assert left == sorted([fresh, "_clipwright_notakey.ass", "_clipwright_0123456789abcdef.srt", "manifest.json"])
+
+
+# A clip edit in another process that starts while a run is rendering into the same folder: it
+# writes down when it got the lock, then sets clip 1's layout in whatever manifest is there.
+LATE_EDITOR = """
+import json, sys, time
+from pathlib import Path
+from clipwright.pipeline import editing
+m = Path(sys.argv[1])
+(m.parent / "editor-started").write_text("")
+with editing(m):
+    (m.parent / "editor-got-lock").write_text(repr(time.time()))
+    data = json.loads(m.read_text(encoding="utf-8"))
+    data["clips"][0]["layout"] = "crop"
+    m.write_text(json.dumps(data), encoding="utf-8")
+"""
+
+
+def test_an_edit_that_starts_during_a_run_waits_for_its_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from clipwright.segment import Clip, Options, Signals
+
+    out = tmp_path / "run"
+    m = _manifest(out)  # the run before this one
+    info = type("I", (), {"path": tmp_path / "v.mp4", "duration": 90.0, "width": 1, "height": 1, "fps": 30.0})()
+    monkeypatch.setattr(pipeline, "probe", lambda p: info)
+    monkeypatch.setattr(pipeline, "analyze", lambda *a: (Signals(hop=0.5, loudness=np.zeros(180)), []))
+    monkeypatch.setattr(pipeline.segment, "candidates", lambda *a: [Clip(10.0, 25.0, 1.0, ())])
+    proc: list[subprocess.Popen[bytes]] = []
+    rendered: list[float] = []
+
+    def render(info: object, words: object, start: float, end: float, out_dir: Path, base: str, *a: object,
+               **k: object) -> pipeline.Rendered:
+        (out_dir / f"{base}.tmp.mp4").write_bytes(b"new run")
+        # the edit starts once the run is past its clean-up, the order #226 didn't cover
+        proc.append(subprocess.Popen([sys.executable, "-c", LATE_EDITOR, str(m)]))
+        deadline = time.monotonic() + 20
+        while not (out_dir / "editor-started").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        time.sleep(0.5)  # long enough for the editor to have taken the lock if it could
+        assert not (out_dir / "editor-got-lock").exists()
+        rendered.append(time.time())
+        return pipeline.Rendered(f"{base}.tmp.mp4", None, None, None, 15.0)
+
+    monkeypatch.setattr(pipeline, "_render_one", render)
+    job = pipeline.Job(source=info.path, out_dir=out, clips=Options(count=1))
+    assert pipeline.run(job, log=lambda _m: None) == m
+    assert proc[0].wait(30) == 0
+    assert float((out / "editor-got-lock").read_text()) > rendered[0]
+    assert (out / "v_clip01.mp4").read_bytes() == b"new run"
+    clips = json.loads(m.read_text(encoding="utf-8"))["clips"]
+    # the edit landed in the new run's manifest instead of being overwritten by it
+    assert [(c["file"], c.get("layout")) for c in clips] == [("v_clip01.mp4", "crop")]
+    assert not (out / pipeline.EDIT_LOCK).exists()

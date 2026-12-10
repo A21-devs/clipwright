@@ -462,19 +462,26 @@ def _remove_temp_clips(out_dir: Path, stem: str) -> None:
                 f.unlink(missing_ok=True)
 
 
-def _clear_leftovers(out_dir: Path, stem: str, log: Log, check: Callable[[], None] | None = None) -> None:
-    """_remove_temp_clips for the temp files of a run that was killed before it could clean up,
-    under the folder's edit lock. A re-render (review page trim, MCP rerender_clip) writes the same
-    <base>.tmp.* names while it holds that lock. Deleting them under it loses the clip: on Linux
-    all of them, on Windows the .tmp.ass and .tmp.srt (only the .tmp.mp4 is held open by ffmpeg).
-    So this waits for a re-render in progress to finish first. check is called while waiting and
-    may raise to give up (a cancelled MCP call)."""
+@contextlib.contextmanager
+def _holding_folder(out_dir: Path, log: Log, check: Callable[[], None] | None = None) -> Iterator[None]:
+    """Holds the folder's edit lock (EDIT_LOCK) for the `with` block, with a note in the log when
+    a re-render in another process has it. check is called while waiting and may raise to give up
+    (a cancelled MCP call)."""
     def waiting() -> None:
         log(f"waiting for a re-render in {out_dir.name} to finish")
 
     with folderlock.hold(out_dir / EDIT_LOCK, on_wait=waiting, check=check):
-        _remove_temp_clips(out_dir, stem)
-        _remove_old_render_temps(out_dir)
+        yield
+
+
+def _clear_leftovers(out_dir: Path, stem: str) -> None:
+    """Deletes the temp files of a run that was killed before it could clean up. Call it under the
+    folder's edit lock (_holding_folder): a re-render (review page trim, MCP rerender_clip) writes
+    the same <base>.tmp.* names while it holds that lock, and deleting them under it loses the clip:
+    on Linux all of them, on Windows the .tmp.ass and .tmp.srt (only the .tmp.mp4 is held open by
+    ffmpeg)."""
+    _remove_temp_clips(out_dir, stem)
+    _remove_old_render_temps(out_dir)
 
 
 # render()'s subtitle copies and the covers' title files: _clipwright_<key>.ass and
@@ -549,46 +556,51 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     out_dir = job.out_dir or info.path.with_name(f"{info.path.stem}_shorts")
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = info.path.stem
-    _clear_leftovers(out_dir, stem, log, check=lambda: progress("render", 0.0))
-    words_file = None
-    if words:
-        words_file = f"{stem}_words.json"
-        transcribe.save_words(words, out_dir / words_file)
-    progress("render", 0.0)
-    # Every clip is rendered to <base>.tmp.* and only swapped in once they're all done, so a run
-    # that's stopped (Ctrl+C, a cancelled MCP call, a failed encode) leaves the folder as the last
-    # finished run had it instead of a truncated clip its manifest still points at.
-    try:
-        results = _render_clips(job, info, sig, words, clips, out_dir, stem, log, progress)
-    except BaseException:
-        _remove_temp_clips(out_dir, stem)
-        raise
-    _swap_in(out_dir, [f"{stem}_clip{i:02d}" for i in range(1, len(clips) + 1)])
-    removed = remove_stale_clips(out_dir, stem, keep=len(clips))
-    if removed:
-        log(f"removed {removed} clip file(s) left over from an earlier run")
+    # The edit lock is held from the clean-up to the manifest write. A re-render in another process
+    # (the review page of another `serve`, the MCP server) writes the same <base>.tmp.* names this
+    # renders into and rewrites manifest.json, so one that started in the middle would lose its clip
+    # to the swap-in, or put its entry into a manifest this is about to replace (#175).
+    with _holding_folder(out_dir, log, check=lambda: progress("render", 0.0)):
+        _clear_leftovers(out_dir, stem)
+        words_file = None
+        if words:
+            words_file = f"{stem}_words.json"
+            transcribe.save_words(words, out_dir / words_file)
+        progress("render", 0.0)
+        # Every clip is rendered to <base>.tmp.* and only swapped in once they're all done, so a run
+        # that's stopped (Ctrl+C, a cancelled MCP call, a failed encode) leaves the folder as the last
+        # finished run had it instead of a truncated clip its manifest still points at.
+        try:
+            results = _render_clips(job, info, sig, words, clips, out_dir, stem, log, progress)
+        except BaseException:
+            _remove_temp_clips(out_dir, stem)
+            raise
+        _swap_in(out_dir, [f"{stem}_clip{i:02d}" for i in range(1, len(clips) + 1)])
+        removed = remove_stale_clips(out_dir, stem, keep=len(clips))
+        if removed:
+            log(f"removed {removed} clip file(s) left over from an earlier run")
 
-    # after the renders, so it shows the lengths after --jumpcut like the log and manifest do
-    report_path = out_dir / f"{stem}_explain.html"
-    report: str | None = None
-    if job.explain:
-        tl = explain.timeline(sig, job.clips, cands)
-        page = explain.page(tl, clips, info.path.name, lengths=[float(r["length"]) for r in results])
-        report_path.write_text(page, encoding="utf-8")
-        # what a re-timed clip's re-render needs to draw the report again (rerender_clip)
-        explain.save_timeline(tl, report_path.with_suffix(".json"))
-        report = report_path.name
-        log(f"wrote {report}")
-    else:
-        # one from an earlier --explain run would describe clips that aren't there anymore
-        report_path.unlink(missing_ok=True)
-        report_path.with_suffix(".json").unlink(missing_ok=True)
+        # after the renders, so it shows the lengths after --jumpcut like the log and manifest do
+        report_path = out_dir / f"{stem}_explain.html"
+        report: str | None = None
+        if job.explain:
+            tl = explain.timeline(sig, job.clips, cands)
+            page = explain.page(tl, clips, info.path.name, lengths=[float(r["length"]) for r in results])
+            report_path.write_text(page, encoding="utf-8")
+            # what a re-timed clip's re-render needs to draw the report again (rerender_clip)
+            explain.save_timeline(tl, report_path.with_suffix(".json"))
+            report = report_path.name
+            log(f"wrote {report}")
+        else:
+            # one from an earlier --explain run would describe clips that aren't there anymore
+            report_path.unlink(missing_ok=True)
+            report_path.with_suffix(".json").unlink(missing_ok=True)
 
-    manifest = out_dir / "manifest.json"
-    _write_manifest(manifest, {"source": str(info.path), "duration": info.duration, "platform": job.platform,
-                               "url": job.url, "pick": job.pick, "copy": job.copy, "copy_model": job.copy_model,
-                               "render": asdict(job.render), "keywords": job.keywords,
-                               "words": words_file, "explain": report, "clips": results})
+        manifest = out_dir / "manifest.json"
+        _write_manifest(manifest, {"source": str(info.path), "duration": info.duration, "platform": job.platform,
+                                   "url": job.url, "pick": job.pick, "copy": job.copy, "copy_model": job.copy_model,
+                                   "render": asdict(job.render), "keywords": job.keywords,
+                                   "words": words_file, "explain": report, "clips": results})
     progress("done", 1.0)
     return manifest
 
