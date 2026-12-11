@@ -18,7 +18,7 @@ import numpy as np
 import numpy.typing as npt
 
 # whisper takes raw samples at 16 kHz, which is what audio.decode_pcm produces
-from .audio import SAMPLE_RATE
+from .audio import SAMPLE_RATE, SILENCE_DB
 
 
 @dataclass(frozen=True)
@@ -181,6 +181,60 @@ def plan_windows(db: npt.NDArray[np.float64], hop: float, duration: float,
     return windows
 
 
+# The first word whisper hears in its input comes back timed at the start of the speech chunk
+# its VAD found, and that chunk is padded by 400 ms, so the word starts up to 0.4 s before it's
+# said (its caption shows up early). It's moved to where the sound actually starts, read off a
+# fine loudness curve of the window: the first ONSET_HOP frame in the word's span that is
+# ONSET_ABOVE_FLOOR dB over the window's noise floor and within ONSET_BELOW_PEAK dB of the word's
+# loudest frame.
+ONSET_HOP = 0.01
+ONSET_ABOVE_FLOOR = 12.0
+ONSET_BELOW_PEAK = 25.0
+# an onset that would leave the word shorter than this is more likely the next word's sound
+# inside whisper's span than this word's, so the word is left alone
+ONSET_MIN_WORD = 0.1
+# rows of ONSET_HOP frames squared at a time, so the curve never holds a float64 copy of the
+# whole window (36 MB for 140 s)
+_ONSET_ROWS = 2000
+
+
+def onset_curve(audio: npt.NDArray[np.float32]) -> npt.NDArray[np.float64]:
+    """ONSET_HOP loudness of a window: 100 values a second, so it can be kept after the samples
+    are dropped. Same values as audio.loudness_curve at that hop, worked out in float32 a few
+    seconds at a time instead of on a float64 copy of the window."""
+    win = int(round(SAMPLE_RATE * ONSET_HOP))
+    n = len(audio) // win
+    frames = np.asarray(audio[: n * win], dtype=np.float32).reshape(n, win)
+    out = np.empty(n)
+    for i in range(0, n, _ONSET_ROWS):
+        block = frames[i:i + _ONSET_ROWS]
+        out[i:i + len(block)] = np.einsum("ij,ij->i", block, block) / win
+    with np.errstate(divide="ignore"):
+        db = 10.0 * np.log10(out)
+    return np.maximum(db, SILENCE_DB)
+
+
+def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float) -> Word:
+    """word with its start moved later to where its sound starts, if that's later than whisper
+    said. curve is onset_curve() of the window that starts at `offset` on the video's timeline.
+    Never moves a start earlier, and leaves the word alone when its span has no clear onset
+    (silence, steady noise, or a span off the end of the curve)."""
+    lo = max(0, int((word.start - offset) / ONSET_HOP))
+    hi = min(len(curve), int(np.ceil((word.end - offset) / ONSET_HOP)))
+    if hi - lo < 2:
+        return word
+    floor = float(np.percentile(curve, 10))
+    span = curve[lo:hi]
+    threshold = max(floor + ONSET_ABOVE_FLOOR, float(span.max()) - ONSET_BELOW_PEAK)
+    loud = np.flatnonzero(span >= threshold)
+    if len(loud) == 0:
+        return word
+    start = offset + (lo + int(loud[0])) * ONSET_HOP
+    if start <= word.start or word.end - start < ONSET_MIN_WORD:
+        return word
+    return Word(round(start, 3), word.end, word.text)
+
+
 def _load(model_size: str, device: str, log: Callable[[str], None]) -> object:
     from faster_whisper import WhisperModel
 
@@ -201,6 +255,7 @@ def _run(read: Reader, windows: list[tuple[float, float]], model_size: str, devi
     for start, end in windows:
         audio = read(start, end - start)
         segments, info = model.transcribe(audio, word_timestamps=True, vad_filter=True, language=language)
+        curve = onset_curve(audio)  # 100 values a second, for snap_first_word below
         del audio  # whisper keeps its own features, the samples aren't needed while it runs
         before = len(words)
         # segments is a lazy generator, the actual GPU work happens while iterating
@@ -211,6 +266,9 @@ def _run(read: Reader, windows: list[tuple[float, float]], model_size: str, devi
                     words.append(Word(start + float(w.start), start + float(w.end), text))
             if on_progress and total > 0:
                 on_progress((start + float(seg.end)) / total)
+        if len(words) > before:
+            words[before] = snap_first_word(words[before], curve, start)
+        del curve
         if language is None and len(words) > before and len(windows) > 1:
             # whisper detects the language per call. Keep the one from the first window with speech
             # for the rest: a window of music or a few shouted words is where it guesses wrong.

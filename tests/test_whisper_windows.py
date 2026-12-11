@@ -229,3 +229,76 @@ def test_one_window_says_nothing_about_the_language(monkeypatch: pytest.MonkeyPa
     transcribe.transcribe(np.zeros(90 * SR, dtype=np.float32), device="cpu", log=logs.append)
     assert fake.languages == [None]
     assert not any(m.startswith("language:") for m in logs)
+
+
+def tone_at(seconds: float, start: float, end: float, noise: float = 0.003) -> np.ndarray:
+    """seconds of low noise with a loud tone from start to end, like a word after a pause."""
+    rng = np.random.default_rng(0)
+    audio = rng.normal(0, noise, int(seconds * SR)).astype(np.float32)
+    t = np.arange(int(start * SR), int(end * SR))
+    audio[t] += 0.3 * np.sin(2 * np.pi * 220 * t / SR).astype(np.float32)
+    return audio
+
+
+def test_first_word_moves_to_where_its_sound_starts():
+    curve = transcribe.onset_curve(tone_at(5.0, 1.4, 1.8))
+    # whisper said 1.0, 0.4 s early from the VAD padding; the window starts at 100 s
+    word = transcribe.snap_first_word(Word(101.0, 101.8, "Okay"), curve, 100.0)
+    assert word.start == pytest.approx(101.4, abs=0.02)
+    assert word.end == 101.8 and word.text == "Okay"
+
+
+def test_first_word_is_never_moved_earlier():
+    curve = transcribe.onset_curve(tone_at(5.0, 1.0, 1.8))
+    word = Word(1.2, 1.8, "late")
+    assert transcribe.snap_first_word(word, curve, 0.0) == word
+
+
+def test_first_word_without_a_clear_onset_is_left_alone():
+    flat = transcribe.onset_curve(np.zeros(5 * SR, dtype=np.float32))
+    assert transcribe.snap_first_word(Word(1.0, 1.5, "a"), flat, 0.0) == Word(1.0, 1.5, "a")
+    noise = transcribe.onset_curve(tone_at(5.0, 0.0, 0.0, noise=0.05))  # steady noise, no tone
+    assert transcribe.snap_first_word(Word(1.0, 1.5, "a"), noise, 0.0) == Word(1.0, 1.5, "a")
+    # a word past the end of the curve
+    assert transcribe.snap_first_word(Word(9.0, 9.5, "a"), noise, 0.0) == Word(9.0, 9.5, "a")
+
+
+def test_an_onset_at_the_end_of_the_span_is_not_taken():
+    # sound only in the last 10 ms of whisper's span: most likely the next word, so the word
+    # keeps its start instead of shrinking to one frame
+    curve = transcribe.onset_curve(tone_at(5.0, 1.49, 1.8))
+    assert transcribe.snap_first_word(Word(1.0, 1.5, "cut"), curve, 0.0) == Word(1.0, 1.5, "cut")
+    # an onset that leaves 0.1 s or more is taken
+    curve = transcribe.onset_curve(tone_at(5.0, 1.38, 1.8))
+    assert transcribe.snap_first_word(Word(1.0, 1.5, "cut"), curve, 0.0).start == pytest.approx(1.38, abs=0.02)
+
+
+def test_onset_curve_matches_the_loudness_curve_without_a_float64_copy():
+    import tracemalloc
+
+    from clipwright.audio import loudness_curve
+
+    audio = tone_at(140.0, 30.0, 31.0, noise=0.05)
+    tracemalloc.start()
+    try:
+        curve = transcribe.onset_curve(audio)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_allclose(curve, loudness_curve(audio, SR, transcribe.ONSET_HOP), atol=1e-3)
+    assert peak < audio.nbytes / 2  # loudness_curve peaks at 4x the samples (36 MB here)
+
+
+def test_only_the_first_word_of_each_window_is_snapped(monkeypatch: pytest.MonkeyPatch):
+    install(monkeypatch)
+    snapped: list[tuple[Word, float]] = []
+
+    def snap(word: Word, curve: np.ndarray, offset: float) -> Word:
+        snapped.append((word, offset))
+        assert len(curve) == pytest.approx((590.0 if offset == 0 else 610.0 if offset == 590 else 300.0) * 100)
+        return Word(word.start + 0.25, word.end, word.text)
+
+    monkeypatch.setattr(transcribe, "snap_first_word", snap)
+    words = transcribe.transcribe_windows(reader([]), WINDOWS, device="cpu", log=lambda _m: None)
+    assert [o for _w, o in snapped] == [0.0, 590.0, 1200.0]
+    assert [w.start for w in words] == [1.25, 591.25, 1201.25]

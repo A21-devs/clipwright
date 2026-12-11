@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from clipwright.cache import AnalysisCache, cache_path
+from clipwright.cache import WORDS_REVISION, AnalysisCache, cache_path
 from clipwright.transcribe import Word
 
 
@@ -76,9 +76,19 @@ def test_unreadable_cache_is_ignored(video: Path, content: str):
 def test_damaged_sections_are_treated_as_missing(video: Path):
     c = AnalysisCache(video)
     c.data.update(audio={"hop": 0.5, "db": "nope"}, cuts={"key": "0.35@5", "times": [None]},
-                  transcripts={"small|auto": [[1, 2]]}, motion={"fps": 5, "energy": ["x"]})
+                  transcripts={f"small|auto|r{WORDS_REVISION}": [[1, 2]]}, motion={"fps": 5, "energy": ["x"]})
     assert c.get_audio(0.5) is None and c.get_cuts(0.35, 5) is None and c.get_words("small", None) is None
     assert c.get_motion(5) is None
+
+
+def test_transcripts_from_an_older_revision_are_not_read(video: Path):
+    # revision 1 keys had no suffix and its first words after a whisper window cut start early
+    c = AnalysisCache(video)
+    c.data["transcripts"] = {"small|auto": [[1.0, 1.4, "early"]]}
+    assert c.get_words("small", None) is None
+    c.put_words("small", None, [Word(1.3, 1.4, "fixed")])
+    assert c.save()
+    assert AnalysisCache(video).get_words("small", None) == [Word(1.3, 1.4, "fixed")]
 
 
 def test_motion_round_trips_for_its_fps(video: Path):
