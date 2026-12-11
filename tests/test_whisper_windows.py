@@ -263,10 +263,30 @@ def test_first_word_without_a_clear_onset_is_left_alone():
     assert transcribe.snap_first_word(Word(9.0, 9.5, "a"), noise, 0.0) == Word(9.0, 9.5, "a")
 
 
-def test_snapped_start_stays_before_the_end():
+def test_an_onset_at_the_end_of_the_span_is_not_taken():
+    # sound only in the last 10 ms of whisper's span: most likely the next word, so the word
+    # keeps its start instead of shrinking to one frame
     curve = transcribe.onset_curve(tone_at(5.0, 1.49, 1.8))
-    word = transcribe.snap_first_word(Word(1.0, 1.5, "cut"), curve, 0.0)
-    assert word.start < word.end
+    assert transcribe.snap_first_word(Word(1.0, 1.5, "cut"), curve, 0.0) == Word(1.0, 1.5, "cut")
+    # an onset that leaves 0.1 s or more is taken
+    curve = transcribe.onset_curve(tone_at(5.0, 1.38, 1.8))
+    assert transcribe.snap_first_word(Word(1.0, 1.5, "cut"), curve, 0.0).start == pytest.approx(1.38, abs=0.02)
+
+
+def test_onset_curve_matches_the_loudness_curve_without_a_float64_copy():
+    import tracemalloc
+
+    from clipwright.audio import loudness_curve
+
+    audio = tone_at(140.0, 30.0, 31.0, noise=0.05)
+    tracemalloc.start()
+    try:
+        curve = transcribe.onset_curve(audio)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_allclose(curve, loudness_curve(audio, SR, transcribe.ONSET_HOP), atol=1e-3)
+    assert peak < audio.nbytes / 2  # loudness_curve peaks at 4x the samples (36 MB here)
 
 
 def test_only_the_first_word_of_each_window_is_snapped(monkeypatch: pytest.MonkeyPatch):

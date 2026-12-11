@@ -18,7 +18,7 @@ import numpy as np
 import numpy.typing as npt
 
 # whisper takes raw samples at 16 kHz, which is what audio.decode_pcm produces
-from .audio import SAMPLE_RATE, loudness_curve
+from .audio import SAMPLE_RATE, SILENCE_DB
 
 
 @dataclass(frozen=True)
@@ -190,12 +190,28 @@ def plan_windows(db: npt.NDArray[np.float64], hop: float, duration: float,
 ONSET_HOP = 0.01
 ONSET_ABOVE_FLOOR = 12.0
 ONSET_BELOW_PEAK = 25.0
+# an onset that would leave the word shorter than this is more likely the next word's sound
+# inside whisper's span than this word's, so the word is left alone
+ONSET_MIN_WORD = 0.1
+# rows of ONSET_HOP frames squared at a time, so the curve never holds a float64 copy of the
+# whole window (36 MB for 140 s)
+_ONSET_ROWS = 2000
 
 
 def onset_curve(audio: npt.NDArray[np.float32]) -> npt.NDArray[np.float64]:
     """ONSET_HOP loudness of a window: 100 values a second, so it can be kept after the samples
-    are dropped."""
-    return loudness_curve(audio, SAMPLE_RATE, ONSET_HOP)
+    are dropped. Same values as audio.loudness_curve at that hop, worked out in float32 a few
+    seconds at a time instead of on a float64 copy of the window."""
+    win = int(round(SAMPLE_RATE * ONSET_HOP))
+    n = len(audio) // win
+    frames = np.asarray(audio[: n * win], dtype=np.float32).reshape(n, win)
+    out = np.empty(n)
+    for i in range(0, n, _ONSET_ROWS):
+        block = frames[i:i + _ONSET_ROWS]
+        out[i:i + len(block)] = np.einsum("ij,ij->i", block, block) / win
+    with np.errstate(divide="ignore"):
+        db = 10.0 * np.log10(out)
+    return np.maximum(db, SILENCE_DB)
 
 
 def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float) -> Word:
@@ -214,9 +230,7 @@ def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float) -
     if len(loud) == 0:
         return word
     start = offset + (lo + int(loud[0])) * ONSET_HOP
-    # keep at least one frame of the word, so it never ends before it starts
-    start = min(start, word.end - ONSET_HOP)
-    if start <= word.start:
+    if start <= word.start or word.end - start < ONSET_MIN_WORD:
         return word
     return Word(round(start, 3), word.end, word.text)
 
