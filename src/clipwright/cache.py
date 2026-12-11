@@ -29,6 +29,10 @@ from typing import Any
 from .transcribe import Word
 
 VERSION = 1
+# Bumped when transcribe changes the word times it produces, so cached transcripts from before
+# are transcribed again while the audio, cuts and motion entries are kept. 2: the first word of
+# each whisper window starts where its sound starts (#186).
+WORDS_REVISION = 2
 
 
 def cache_path(source: Path) -> Path:
@@ -132,7 +136,9 @@ class AnalysisCache:
 
     @staticmethod
     def _words_key(model: str, language: str | None) -> str:
-        return f"{model}|{language or 'auto'}"
+        # revision 1 had no suffix. Its entries are never read again; they stay in the file
+        # until the cache is rewritten for a changed video.
+        return f"{model}|{language or 'auto'}|r{WORDS_REVISION}"
 
     def get_words(self, model: str, language: str | None) -> list[Word] | None:
         t = self.data.get("transcripts")
