@@ -243,3 +243,22 @@ def test_the_saved_timeline_keeps_the_dead_spans(tmp_path):
     del data["dead"]
     path.write_text(json.dumps(data), encoding="utf-8")
     assert load_timeline(path).dead == ()
+
+
+def test_dead_spans_close_small_gaps_but_never_over_a_scored_second():
+    from clipwright.explain import dead_spans
+
+    # 3 hours of frozen silence, so one SVG unit is about 12s
+    n = 3 * 3600 * 2
+    speech = np.zeros(n)
+    speech[2 * 4000] = 1.0  # one word at 4000s: 4s windows over it aren't dead
+    sig = Signals(0.5, np.full(n, -0.5), speech=speech, still=np.ones(n, dtype=bool))
+    opt = Options(min_len=4)
+    scores = np.full(3 * 3600, np.nan)
+    scores[1000] = 1.0  # a clip starts here
+    spans = dead_spans(sig, opt, scores)
+    # the spans either side of the scored second stay apart
+    assert not any(a <= 1000 < b for a, b in spans)
+    assert any(b == 1000 for a, b in spans) and any(a == 1001 for a, b in spans)
+    # the few live seconds before the word have no score either and are under one unit: closed
+    assert not any(3990 < b < 4001 for a, b in spans)

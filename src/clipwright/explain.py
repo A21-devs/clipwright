@@ -67,22 +67,25 @@ Spans = tuple[tuple[float, float], ...]
 def dead_spans(sig: Signals, opt: Options, scores: FloatArray) -> Spans:
     """Seconds of start time where no candidate starts (NaN in `scores`, best_start_scores) and
     the shortest window from there is dead (segment.is_dead), merged into (start, end) spans.
-    Gaps shorter than one SVG unit between spans are closed, so a 3 hour VOD that flickers
-    between still and not doesn't draw thousands of slivers."""
+    Gaps shorter than one SVG unit between spans are closed when no clip starts in them either,
+    so a 3 hour VOD that flickers between still and not doesn't draw thousands of slivers, and a
+    span never covers a second that has a score."""
     dead = dead_starts(sig, opt.min_len)
     if not dead.any():
         return ()
     hops = np.minimum((np.arange(len(scores)) / sig.hop).astype(np.int64), len(dead) - 1)
-    marked = np.isnan(scores) & dead[hops]
+    empty = np.isnan(scores)
+    marked = empty & dead[hops]
+    # seconds with a score so far, to tell whether a gap between two spans has one
+    scored = np.concatenate(([0], np.cumsum(~empty)))
     close = sig.duration / (WIDTH - LABEL_W)
-    spans: list[list[float]] = []
-    for i in np.flatnonzero(marked):
-        t0, t1 = float(i), min(float(i + 1), sig.duration)
-        if spans and t0 - spans[-1][1] <= close:
-            spans[-1][1] = t1
+    spans: list[list[int]] = []
+    for i in np.flatnonzero(marked).tolist():
+        if spans and i - spans[-1][1] <= close and scored[i] == scored[spans[-1][1]]:
+            spans[-1][1] = i + 1
         else:
-            spans.append([t0, t1])
-    return tuple((a, b) for a, b in spans)
+            spans.append([i, i + 1])
+    return tuple((float(a), min(float(b), sig.duration)) for a, b in spans)
 
 
 def downsample(values: FloatArray, max_points: int = MAX_POINTS) -> FloatArray:
