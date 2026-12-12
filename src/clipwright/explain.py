@@ -6,6 +6,8 @@ Each signal the scorer uses gets a lane on a shared timeline:
 - score: the best candidate score for a clip starting at each second
 - loudness and motion (z-scores), speech (words per second)
 - scene cuts as ticks, --keywords hits as labelled marks
+- hatched in the score lane: stretches where no clip starts because nothing happens there (a
+  still screen, no speech, nothing louder than average), so a gap in the score line has a reason
 
 The picked clips are shaded across every lane and listed with their score and reasons below.
 Long videos are binned down to at most MAX_POINTS points per lane, so a 3 hour VOD is still a
@@ -28,7 +30,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from .segment import Clip, Options, Signals
+from .segment import Clip, Options, Signals, dead_starts
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -57,6 +59,33 @@ def best_start_scores(cands: Sequence[Clip], duration: float) -> FloatArray:
         if 0 <= i < len(out) and not (c.score <= out[i]):  # NaN compares False, so it's replaced
             out[i] = c.score
     return out
+
+
+Spans = tuple[tuple[float, float], ...]
+
+
+def dead_spans(sig: Signals, opt: Options, scores: FloatArray) -> Spans:
+    """Seconds of start time where no candidate starts (NaN in `scores`, best_start_scores) and
+    the shortest window from there is dead (segment.is_dead), merged into (start, end) spans.
+    Gaps shorter than one SVG unit between spans are closed when no clip starts in them either,
+    so a 3 hour VOD that flickers between still and not doesn't draw thousands of slivers, and a
+    span never covers a second that has a score."""
+    dead = dead_starts(sig, opt.min_len)
+    if not dead.any():
+        return ()
+    hops = np.minimum((np.arange(len(scores)) / sig.hop).astype(np.int64), len(dead) - 1)
+    empty = np.isnan(scores)
+    marked = empty & dead[hops]
+    # seconds with a score so far, to tell whether a gap between two spans has one
+    scored = np.concatenate(([0], np.cumsum(~empty)))
+    close = sig.duration / (WIDTH - LABEL_W)
+    spans: list[list[int]] = []
+    for i in np.flatnonzero(marked).tolist():
+        if spans and i - spans[-1][1] <= close and scored[i] == scored[spans[-1][1]]:
+            spans[-1][1] = i + 1
+        else:
+            spans.append([i, i + 1])
+    return tuple((float(a), min(float(b), sig.duration)) for a, b in spans)
 
 
 def downsample(values: FloatArray, max_points: int = MAX_POINTS) -> FloatArray:
@@ -182,17 +211,21 @@ class Timeline:
     cuts: tuple[float, ...]
     keywords: tuple[tuple[float, str], ...]
     settings: str
+    # start times where no clip starts because nothing happens there (dead_spans)
+    dead: Spans = ()
 
 
 def timeline(sig: Signals, opt: Options, cands: Sequence[Clip]) -> Timeline:
     binned: list[Lane] = []
-    for lane in lanes(sig, cands):
+    rows = lanes(sig, cands)
+    dead = dead_spans(sig, opt, rows[0].values)
+    for lane in rows:
         values = downsample(lane.values)
         step = lane.hop * len(lane.values) / len(values) if len(values) else lane.hop
         binned.append(Lane(lane.name, values, step, lane.note))
     settings = (f"{opt.count} clips, {opt.min_len:g}-{opt.max_len:g}s, "
                 f"at least {opt.min_gap:g}s apart, {_clock(sig.duration)} of video")
-    return Timeline(sig.duration, tuple(binned), tuple(sig.cuts), tuple(sig.keywords), settings)
+    return Timeline(sig.duration, tuple(binned), tuple(sig.cuts), tuple(sig.keywords), settings, dead)
 
 
 def save_timeline(tl: Timeline, path: Path) -> None:
@@ -200,7 +233,7 @@ def save_timeline(tl: Timeline, path: Path) -> None:
         return [float(v) if math.isfinite(float(v)) else None for v in values]
 
     data = {"version": 1, "duration": tl.duration, "settings": tl.settings, "cuts": list(tl.cuts),
-            "keywords": [[t, p] for t, p in tl.keywords],
+            "keywords": [[t, p] for t, p in tl.keywords], "dead": [[a, b] for a, b in tl.dead],
             "lanes": [{"name": ln.name, "hop": ln.hop, "note": ln.note, "values": finite(ln.values)}
                       for ln in tl.lanes]}
     path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
@@ -214,8 +247,10 @@ def load_timeline(path: Path) -> Timeline:
             raise ValueError(f"unknown version {data.get('version')!r}")
         rows = tuple(Lane(str(ln["name"]), np.array([np.nan if v is None else float(v) for v in ln["values"]]),
                           float(ln["hop"]), str(ln["note"])) for ln in data["lanes"])
+        # "dead" came after version 1 shipped, older files have none
+        dead = tuple((float(a), float(b)) for a, b in data.get("dead", []))
         return Timeline(float(data["duration"]), rows, tuple(float(t) for t in data["cuts"]),
-                        tuple((float(t), str(p)) for t, p in data["keywords"]), str(data["settings"]))
+                        tuple((float(t), str(p)) for t, p in data["keywords"]), str(data["settings"]), dead)
     except (KeyError, TypeError, AttributeError) as e:
         raise ValueError(f"not a saved report timeline ({e!r})") from e
 
@@ -235,7 +270,10 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
     # one extra lane for the cut ticks and keyword marks
     height = (len(rows) + 1) * (LANE_H + GAP) + 30
     svg: list[str] = [f'<svg viewBox="0 0 {WIDTH} {height}" role="img" '
-                      f'aria-label="signals over time with the picked clips shaded">']
+                      f'aria-label="signals over time with the picked clips shaded">',
+                      '<defs><pattern id="dead" width="6" height="6" patternUnits="userSpaceOnUse" '
+                      'patternTransform="rotate(45)"><line class="hatch" x1="0" y1="0" x2="0" y2="6"/>'
+                      '</pattern></defs>']
     order = sorted(range(len(picked)), key=lambda i: picked[i].start)
     clips = [picked[i] for i in order]
     rendered = [lengths[i] for i in order] if lengths is not None else [c.duration for c in clips]
@@ -246,6 +284,11 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
         svg.append(f'<text class="name" x="4" y="{y0 + 20}">{html.escape(lane.name)}</text>')
         for k, line in enumerate(_wrap(lane.note, 20)):
             svg.append(f'<text class="note" x="4" y="{y0 + 36 + 12 * k}">{html.escape(line)}</text>')
+    # the score lane is always first
+    for a, b in tl.dead:
+        x0, x1 = _x(a, duration), _x(b, duration)
+        svg.append(f'<rect class="dead" x="{x0:.1f}" y="0" width="{max(1.0, x1 - x0):.1f}" height="{LANE_H}">'
+                   f'<title>{_clock(a)}-{_clock(b)}: {DEAD_REASON}</title></rect>')
     for n, c in enumerate(clips, 1):
         x0, x1 = _x(c.start, duration), _x(c.end, duration)
         svg.append(f'<rect class="pick" x="{x0:.1f}" y="0" width="{max(1.0, x1 - x0):.1f}" '
@@ -280,8 +323,14 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
         f"<li><b>{n}.</b> {_clock(c.start)} - {_clock(c.end)} ({_length(c.duration, length)}), "
         f"score {c.score:.2f}{': ' + html.escape(', '.join(c.reasons)) if c.reasons else ''}</li>"
         for n, (c, length) in enumerate(zip(clips, rendered, strict=True), 1))
-    return _PAGE.format(title=html.escape(title), settings=html.escape(tl.settings),
+    dead_total = sum(b - a for a, b in tl.dead)
+    note = (f'<p class="settings">Hatched in the score lane ({_clock(dead_total)} of start times): '
+            f'{DEAD_REASON}.</p>' if tl.dead else "")
+    return _PAGE.format(title=html.escape(title), settings=html.escape(tl.settings), note=note,
                         svg="\n".join(svg), items=items or "<li>no clips</li>")
+
+
+DEAD_REASON = "no clip starts here: still screen, no speech, nothing loud"
 
 
 _PAGE = """<!doctype html>
@@ -314,12 +363,15 @@ svg {{ width: 100%; height: auto; display: block; }}
 .l2 {{ stroke: var(--l2); }} .l3 {{ stroke: var(--l3); }}
 .cut {{ stroke: var(--cut); stroke-width: 1; }}
 .kw {{ stroke: var(--kw); stroke-width: 2; }}
+.dead {{ fill: url(#dead); }}
+.hatch {{ stroke: var(--muted); stroke-width: 1.5; opacity: .45; }}
 ol {{ padding-left: 0; list-style: none; }}
 </style>
 </head>
 <body>
 <h1>{title}</h1>
 <p class="settings">{settings}</p>
+{note}
 {svg}
 <h2>Picked clips</h2>
 <ol>{items}</ol>

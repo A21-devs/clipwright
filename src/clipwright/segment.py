@@ -245,6 +245,26 @@ def is_dead(sig: Signals, a: int, b: int, counts: _Counts | None = None) -> bool
     return bool(c.loud[b] - c.loud[a] <= DEAD_LOUD_SHARE * (b - a))
 
 
+def dead_starts(sig: Signals, length: float) -> npt.NDArray[np.bool_]:
+    """Per hop: is_dead for the window of `length` seconds starting there, for every start at
+    once. False where the window would run past the end of the still signal, or without it. For
+    the --explain report, which marks where no clip can start because nothing happens."""
+    n = int(length / sig.hop)
+    out = np.zeros(len(sig.loudness), dtype=bool)
+    c = _counts(sig)
+    limit = min(len(sig.still), len(sig.loudness)) if sig.still is not None else 0
+    if c is None or n <= 0 or limit < n:
+        return out
+    a = np.arange(limit - n + 1)
+    b = a + n
+    dead = (c.still[b] - c.still[a] >= DEAD_STILL_SHARE * n) & (c.loud[b] - c.loud[a] <= DEAD_LOUD_SHARE * n)
+    if c.words is not None:
+        last = len(c.words) - 1
+        dead &= c.words[np.minimum(b, last)] - c.words[np.minimum(a, last)] <= 0
+    out[:len(a)] = dead
+    return out
+
+
 def motion_signal(energy: FloatArray) -> FloatArray:
     """Per-hop motion energy (motion.per_hop) as a score signal. Frame differences are heavy
     tailed: a still screen is ~0, normal play a few units, and a cut or a flash 50+ for a frame.

@@ -189,3 +189,76 @@ def test_zero_line_only_for_z_scores_that_cross_zero():
 def test_scale_labels_round_and_drop_minus_zero():
     from clipwright.explain import _value
     assert [_value(v) for v in (1234.5, 0.123456, -0.0, -0.0001, 2.0)] == ["1234", "0.123", "0", "-0.0001", "2"]
+
+
+def frozen_signals() -> Signals:
+    # 10 minutes: play for the first 2, then a frozen, silent screen to the end
+    n = 1200
+    loud = np.full(n, -0.5)
+    loud[:240] = np.random.default_rng(1).normal(size=240) + 0.5
+    still = np.ones(n, dtype=bool)
+    still[:240] = False
+    return Signals(0.5, loud, motion=np.where(still, -1.0, 1.0), still=still)
+
+
+def test_skipped_still_stretches_are_hatched_with_a_reason():
+    sig = frozen_signals()
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    tl = timeline(sig, opt, cands)
+    # no clip starts after about 2 minutes, and the whole gap is marked, in one span
+    assert len(tl.dead) == 1
+    a, b = tl.dead[0]
+    assert 100 <= a <= 125 and b >= 575
+    scores = tl.lanes[0].values
+    assert np.isnan(scores[int(a):int(b)]).all()
+    html_page = page(tl, pick(cands, opt), "frozen.mp4")
+    assert html_page.count('class="dead"') == 1 and 'id="dead"' in html_page
+    assert "no clip starts here: still screen, no speech, nothing loud" in html_page
+    parser = Collect()
+    parser.feed(html_page)
+    assert "script" not in parser.tags
+
+
+def test_no_hatching_without_the_still_signal():
+    sig = signals()
+    opt = Options(count=2, min_len=20, max_len=40)
+    tl = timeline(sig, opt, candidates(sig, opt))
+    assert tl.dead == ()
+    assert 'class="dead"' not in page(tl, [], "x.mp4") and "Hatched" not in page(tl, [], "x.mp4")
+
+
+def test_the_saved_timeline_keeps_the_dead_spans(tmp_path):
+    import json
+
+    sig = frozen_signals()
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    tl = timeline(sig, opt, cands)
+    path = tmp_path / "f_explain.json"
+    save_timeline(tl, path)
+    assert load_timeline(path).dead == tl.dead
+    # a report saved before the spans existed still loads, with none
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["dead"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_timeline(path).dead == ()
+
+
+def test_dead_spans_close_small_gaps_but_never_over_a_scored_second():
+    from clipwright.explain import dead_spans
+
+    # 3 hours of frozen silence, so one SVG unit is about 12s
+    n = 3 * 3600 * 2
+    speech = np.zeros(n)
+    speech[2 * 4000] = 1.0  # one word at 4000s: 4s windows over it aren't dead
+    sig = Signals(0.5, np.full(n, -0.5), speech=speech, still=np.ones(n, dtype=bool))
+    opt = Options(min_len=4)
+    scores = np.full(3 * 3600, np.nan)
+    scores[1000] = 1.0  # a clip starts here
+    spans = dead_spans(sig, opt, scores)
+    # the spans either side of the scored second stay apart
+    assert not any(a <= 1000 < b for a, b in spans)
+    assert any(b == 1000 for a, b in spans) and any(a == 1001 for a, b in spans)
+    # the few live seconds before the word have no score either and are under one unit: closed
+    assert not any(3990 < b < 4001 for a, b in spans)
