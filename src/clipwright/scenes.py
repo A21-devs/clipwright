@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import ffprogress
-from .motion import Motion, read_pipe, small_size
+from .motion import Motion, frame_progress, read_pipe, small_size
 from .probe import require
 
 _PTS = re.compile(r"pts_time:([0-9.]+)")
@@ -164,16 +164,7 @@ def scan(path: Path, video_stream: int, width: int, height: int, threshold: floa
            "-filter_complex", graph,
            "-map", "[m]", "-f", "rawvideo", "-",
            "-map", "[s]", "-f", "null", "-"]
-    expected = duration * fps
-    report = None
-    if on_progress is not None and expected > 0:
-        # one call per frame is 54,000 calls on a 3 hour video, and serve and the MCP server pass
-        # each one on. Report in 0.5% steps, about as often as ffmpeg's -progress would.
-        step = max(1, int(expected / 200))
-
-        def report(n: int) -> None:
-            if n % step == 0:
-                on_progress(min(1.0, n / expected))
+    report = frame_progress(on_progress, duration * fps)
     motion, stderr = read_pipe(cmd, w, h, float(fps), f"scene detection failed for {path.name}", report,
                                columns=False)
     return parse_scores(stderr, threshold), motion

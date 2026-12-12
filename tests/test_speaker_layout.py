@@ -38,7 +38,8 @@ def test_portrait_source_skips_face_detection():
 def test_speaker_crop_cuts_between_people(monkeypatch: pytest.MonkeyPatch):
     seen: list[tuple[float, float]] = []
 
-    def fake(path: Path, stream: int, w: int, h: int, start: float, duration: float) -> Faces:
+    def fake(path: Path, stream: int, w: int, h: int, start: float, duration: float,
+             on_progress: object = None) -> Faces:
         seen.append((start, duration))
         return _podcast("LLLLRRRR")
 
@@ -75,7 +76,7 @@ def test_render_speaker_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     src = tmp_path / "wide.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=25:d=6",
                     "-c:v", "libx264", "-preset", "ultrafast", str(src)], check=True)
-    monkeypatch.setattr(speaker, "read_faces", lambda *a: _podcast("LLLRRR"))
+    monkeypatch.setattr(speaker, "read_faces", lambda *a, **k: _podcast("LLLRRR"))
     info = MediaInfo(src, 6, 1280, 720, 25, False, 0)
     out = tmp_path / "out.mp4"
     render.render(info, 0, 6, out, render.RenderOptions(layout="speaker", encoder="libx264"))

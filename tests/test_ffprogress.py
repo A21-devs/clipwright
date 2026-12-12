@@ -146,3 +146,67 @@ def test_fit_gain_slots_end_at_one_when_it_converges_early(monkeypatch):
     assert r.fit_gain(info, 0.0, 10.0, seen.append) == 6.0
     # pass 1 is the first fifth, the correction the second, then it jumps to the end
     assert seen == pytest.approx([0.1, 0.2, 0.3, 0.4, 1.0])
+
+
+def test_frame_progress_reports_in_steps_up_to_one():
+    from clipwright.motion import frame_progress
+
+    assert frame_progress(None, 100) is None
+    assert frame_progress(lambda f: None, 0) is None
+    seen: list[float] = []
+    report = frame_progress(seen.append, 1000)
+    assert report is not None
+    for n in range(1, 1011):  # ffmpeg can hand over a few frames more than duration * fps
+        report(n)
+    assert len(seen) == 202 and seen == sorted(seen) and seen[-1] == 1.0
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("layout", ["follow", "speaker"])
+def test_render_progress_moves_during_the_crop_analysis(tmp_path: Path, layout: str):
+    from conftest import make_video
+
+    from clipwright import render as r
+    from clipwright import speaker
+    from clipwright.probe import probe
+
+    src = tmp_path / "src.mp4"
+    make_video(src, duration=30)
+    info = probe(src)
+    seen: list[float] = []
+    with pytest.MonkeyPatch.context() as mp:
+        # no OpenCV needed: a detector that finds nothing
+        real_faces = speaker.read_faces
+        mp.setattr(speaker, "read_faces", lambda *a, **k: real_faces(*a, detect=lambda g: [], **k))
+        r.render(info, 5.0, 25.0, tmp_path / "out.mp4", r.RenderOptions(encoder="libx264", layout=layout),
+                 workdir=tmp_path, on_progress=seen.append)
+    share = r.ANALYSIS_SHARE[layout]
+    gain_end = r.GAIN_SHARE * (1 - share)
+    assert seen == sorted(seen) and seen[-1] > 0.95
+    during = [f for f in seen if gain_end < f < gain_end + share]
+    # 20s at 5 fps is 100 frames, reported every frame (step 1 under 200 expected)
+    assert len(during) > 50
+    assert any(f == pytest.approx(gain_end + share) for f in seen)
+    assert any(gain_end + share < f < 1 for f in seen)
+
+
+@needs_ffmpeg
+def test_no_analysis_share_when_the_source_is_too_narrow_to_pan(tmp_path: Path):
+    import subprocess
+
+    from clipwright import render as r
+    from clipwright.probe import probe
+
+    src = tmp_path / "tall.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=12",
+                    "-f", "lavfi", "-i", "sine=f=440:d=12", "-shortest", "-c:v", "libx264", "-preset", "ultrafast",
+                    str(src)], check=True)
+    info = probe(src)
+    assert not r.pans(info)
+    seen: list[float] = []
+    r.render(info, 1.0, 11.0, tmp_path / "out.mp4", r.RenderOptions(encoder="libx264", layout="speaker"),
+             workdir=tmp_path, on_progress=seen.append)
+    # the passes get all of GAIN_SHARE like any other layout: with the speaker share reserved
+    # they'd stop at GAIN_SHARE * 0.75 and the bar would jump over the share
+    assert max(f for f in seen if f <= r.GAIN_SHARE) == pytest.approx(r.GAIN_SHARE)
+    assert seen == sorted(seen) and seen[-1] > 0.95
