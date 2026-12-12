@@ -5,7 +5,7 @@
 New PRs add their user-facing change here, under New, Changed or Fixed.
 
 New:
-- `--explain` writes `<video>_explain.html` next to the clips: loudness, motion, speech and scene cuts on one timeline with the picked clips shaded (#139, #140). Each lane shows its min and max, and the z-score lanes a line at 0 (#214). Re-timing a clip redraws it (#202, #203)
+- `--explain` writes `<video>_explain.html` next to the clips: loudness, motion, speech and scene cuts on one timeline with the picked clips shaded (#139, #140). Each lane shows its min and max, and the z-score lanes a line at 0 (#214). Re-timing a clip redraws it (#202, #203). Stretches where no clip starts because nothing happens are hatched in the score lane with the reason, instead of just leaving a gap (#207)
 - `--explain` from the review page ("Explain the picks", and a "why these clips" link on the run) and the MCP `make_clips` tool, whose result has the report's path (#212, #213, #215)
 - The MCP `make_clips` and `rerender_clip` tools describe each argument and the values it takes, built from the same lists the CLI uses (#200)
 - `--keywords`: windows where the given words are said score higher, in the CLI, `serve` and the MCP server (#119, #120), with a keywords box on the review page (#189). A keyword ending in `*` matches as a prefix (#190)

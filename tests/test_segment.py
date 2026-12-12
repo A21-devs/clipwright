@@ -317,3 +317,30 @@ def test_candidates_are_unchanged_by_the_fast_peak_and_mean(monkeypatch):
             m.setattr(segment, "_mean", lambda x: float(np.mean(x)))
             slow = candidates(sig, Options(), step)
         assert fast == slow
+
+
+def test_dead_starts_is_is_dead_for_every_start():
+    from clipwright.segment import dead_starts
+
+    rng = np.random.default_rng(207)
+    for speech in (None, "some"):
+        n = 1200
+        still = rng.random(n) < 0.8
+        still[300:600] = True
+        loud = rng.normal(size=n) - 1.0
+        loud[300:600] = -1.0
+        talk = None if speech is None else np.where(rng.random(n) < 0.05, 1.0, 0.0)
+        if talk is not None:
+            talk[300:600] = 0.0
+        sig = Signals(0.5, loud, speech=talk, still=still)
+        got = dead_starts(sig, 20.0)
+        want = [a + 40 <= n and is_dead(sig, a, a + 40) for a in range(n)]
+        assert got.tolist() == want
+        assert got[300:560].all()  # the frozen, silent stretch
+
+
+def test_dead_starts_without_the_still_signal_or_too_short():
+    from clipwright.segment import dead_starts
+
+    assert not dead_starts(Signals(0.5, np.full(100, -1.0)), 20.0).any()
+    assert not dead_starts(Signals(0.5, np.full(30, -1.0), still=np.ones(30, dtype=bool)), 20.0).any()
