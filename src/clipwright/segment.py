@@ -119,6 +119,34 @@ CUT_RATE_FLOOR = 0.5  # cuts per minute
 CUT_FLICKER = 20.0    # cuts per minute above which it's flicker, not action
 
 
+PEAK_Q = 0.95
+
+
+def _mean(x: FloatArray) -> float:
+    """np.mean for a non-empty 1-D slice: the same sum and divide, without its checks."""
+    return float(x.sum() / len(x))
+
+
+def _peak(seg: FloatArray) -> float:
+    """np.percentile(seg, 95), bit for bit, without numpy's generic quantile setup.
+
+    candidates scores ~32k windows on a 3 hour video and np.percentile was half of that time,
+    almost all of it argument handling around a 40-110 value slice. This partitions for the two
+    neighbouring values and interpolates the way numpy's "linear" method does, including its
+    index formula and its two-sided lerp, so the picks don't move."""
+    n = len(seg)
+    virtual = (n - 1) * PEAK_Q  # numpy's index for the linear method
+    lo = int(virtual)
+    hi = min(lo + 1, n - 1)
+    part = np.partition(seg, (lo, hi))
+    # numpy scalars, so a float32 slice is interpolated in float32 like numpy does it
+    below, above = part[lo], part[hi]
+    t = virtual - lo
+    diff = above - below
+    # numpy lerps from the nearer end to keep it monotonic
+    return float(above - diff * (1 - t) if t >= 0.5 else below + diff * t)
+
+
 def _window_score(sig: Signals, a: int, b: int, hook: int,
                   span: tuple[float, float] | None = None) -> tuple[float, list[str]]:
     """Score of the hop range [a, b). `span` is the clip's exact (start, end) in seconds when it's
@@ -126,9 +154,9 @@ def _window_score(sig: Signals, a: int, b: int, hook: int,
     seg = sig.loudness[a:b]
     if len(seg) == 0:
         return float("-inf"), []
-    mean = float(np.mean(seg))
-    peak = float(np.percentile(seg, 95))
-    head = float(np.mean(sig.loudness[a:a + hook])) if hook > 0 else 0.0
+    mean = _mean(seg)
+    peak = _peak(seg)
+    head = _mean(sig.loudness[a:a + hook]) if hook > 0 else 0.0
     score = 1.0 * mean + 0.6 * peak + 0.4 * head
     reasons: list[str] = []
     if peak > 1.5:
@@ -136,13 +164,13 @@ def _window_score(sig: Signals, a: int, b: int, hook: int,
     if head > 0.8:
         reasons.append("strong start")
     if sig.speech is not None:
-        talk = float(np.mean(sig.speech[a:b]))
+        talk = _mean(sig.speech[a:b])
         score += 0.5 * min(talk, 3.0)
         if talk > 1.5:
             reasons.append("lots of talking")
     if sig.motion is not None:
-        moving = float(np.mean(sig.motion[a:b])) if b > a else 0.0
-        start = float(np.mean(sig.motion[a:a + hook])) if hook > 0 else 0.0
+        moving = _mean(sig.motion[a:b]) if b > a else 0.0
+        start = _mean(sig.motion[a:a + hook]) if hook > 0 else 0.0
         score += MOTION_WEIGHT * moving + MOTION_HEAD_WEIGHT * start
         if moving > 0.8:
             reasons.append("lots of movement")
