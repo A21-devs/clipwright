@@ -188,3 +188,25 @@ def test_render_progress_moves_during_the_crop_analysis(tmp_path: Path, layout: 
     assert len(during) > 50
     assert any(f == pytest.approx(gain_end + share) for f in seen)
     assert any(gain_end + share < f < 1 for f in seen)
+
+
+@needs_ffmpeg
+def test_no_analysis_share_when_the_source_is_too_narrow_to_pan(tmp_path: Path):
+    import subprocess
+
+    from clipwright import render as r
+    from clipwright.probe import probe
+
+    src = tmp_path / "tall.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=360x640:r=30:d=12",
+                    "-f", "lavfi", "-i", "sine=f=440:d=12", "-shortest", "-c:v", "libx264", "-preset", "ultrafast",
+                    str(src)], check=True)
+    info = probe(src)
+    assert not r.pans(info)
+    seen: list[float] = []
+    r.render(info, 1.0, 11.0, tmp_path / "out.mp4", r.RenderOptions(encoder="libx264", layout="speaker"),
+             workdir=tmp_path, on_progress=seen.append)
+    # the passes get all of GAIN_SHARE like any other layout: with the speaker share reserved
+    # they'd stop at GAIN_SHARE * 0.75 and the bar would jump over the share
+    assert max(f for f in seen if f <= r.GAIN_SHARE) == pytest.approx(r.GAIN_SHARE)
+    assert seen == sorted(seen) and seen[-1] > 0.95

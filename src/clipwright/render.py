@@ -270,6 +270,13 @@ def exact_clip_cuts(info: MediaInfo, cuts: Sequence[float], start: float, end: f
     return clip_cuts(exact, start, end)
 
 
+def pans(info: MediaInfo, size: tuple[int, int] = (W, H)) -> bool:
+    """Whether the follow and speaker crops have room to move: the source scaled to the output's
+    height is wider than the output. When it isn't they return None without analysing."""
+    W, H = size  # noqa: N806
+    return info.width * H / info.height > W + 1
+
+
 def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Ranges | None = None,
                   size: tuple[int, int] = (W, H), cuts: Sequence[float] = (),
                   on_progress: ffprogress.Fraction | None = None) -> str | None:
@@ -278,9 +285,9 @@ def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Range
     cut times (absolute), the camera reframes on them instead of panning. With jump cuts the
     keyframes are moved onto the shortened timeline, since crop sees the frames after concat."""
     W, H = size  # noqa: N806
-    scaled_w = info.width * H / info.height
-    if scaled_w <= W + 1:
+    if not pans(info, size):
         return None
+    scaled_w = info.width * H / info.height
     m = motion.read_motion(info.path, info.video_stream, info.width, info.height, start, end - start,
                            on_progress=on_progress)
     keys = follow.camera_path(motion.focus(m, window=1.0), step=1.0, window=W / scaled_w,
@@ -298,9 +305,9 @@ def speaker_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Rang
     cuts (absolute), the crop re-picks on each one. Jump cuts are handled like `follow`: both
     keyframes of a cut map to the same shortened time, so it stays a cut."""
     W, H = size  # noqa: N806
-    scaled_w = info.width * H / info.height
-    if scaled_w <= W + 1:
+    if not pans(info, size):
         return None
+    scaled_w = info.width * H / info.height
     faces = speaker.read_faces(info.path, info.video_stream, info.width, info.height, start, end - start,
                                on_progress=on_progress)
     keys = speaker.speaker_path(faces, window=W / scaled_w, cuts=exact_clip_cuts(info, cuts, start, end))
@@ -391,12 +398,13 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
     # follow/speaker analysis run ffmpeg (and OpenCV) too, and a cancel lands in their progress
     try:
         normalize = info.has_audio and opts.normalize_audio
-        analysis = ANALYSIS_SHARE.get(opts.layout, 0.0)
+        size = frame_size(opts.aspect)
+        # a source too narrow to pan has no analysis, so no share for it
+        analysis = ANALYSIS_SHARE.get(opts.layout, 0.0) if pans(info, size) else 0.0
         gain_end = GAIN_SHARE * (1 - analysis) if normalize else 0.0
         analysis_end = gain_end + analysis
         gain = fit_gain(info, start, end, part(0.0, gain_end)) if normalize else None
         crop_x: str | None = None
-        size = frame_size(opts.aspect)
         if opts.layout == "follow":
             crop_x = follow_crop_x(info, start, end, keep, size, cuts, part(gain_end, analysis_end))
         elif opts.layout == "speaker":
