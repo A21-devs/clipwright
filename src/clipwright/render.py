@@ -153,13 +153,14 @@ CORRECTIONS = 4
 GAIN_TOLERANCE = 0.5
 # lowest dB-of-loudness-per-dB-of-gain a secant step trusts, so one step is at most 4x the error
 MIN_SLOPE = 0.25
+# the part of a clip's render progress the loudness passes get. On a 28s speech clip all five
+# passes (the most it can take) took 4.7s and the x264 encode 4.5s; when the gain converges
+# sooner the bar jumps ahead
+GAIN_SHARE = 0.4
 
 
 def clamp_gain(gain: float) -> float:
     return max(-MAX_GAIN_DB, min(MAX_GAIN_DB, gain))
-# the part of a clip's render progress the loudness passes get. On a 28s speech clip all five
-# passes took 4.7s and the x264 encode 4.5s; when the gain converges sooner the bar jumps ahead
-GAIN_SHARE = 0.4
 
 
 def fit_gain(info: MediaInfo, start: float, end: float,
@@ -196,7 +197,7 @@ def fit_gain(info: MediaInfo, start: float, end: float,
         slope = max(MIN_SLOPE, min(1.0, slope))
         prev_gain, prev_loud = gain, after
         gain = clamp_gain(gain + (TARGET_LUFS - after) / slope)
-        if gain == prev_gain:  # pinned at MAX_GAIN_DB, another pass would measure the same
+        if gain == prev_gain:  # pinned at +-MAX_GAIN_DB, another pass would measure the same
             break
     if on_progress is not None:
         on_progress(1.0)
