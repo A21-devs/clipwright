@@ -288,3 +288,32 @@ def test_jumpcut_windows_dont_grow_across_a_long_silence():
     assert cands
     assert not [c for c in cands if c.start < 200 and c.end > 350]
     assert max(c.duration for c in cands) <= MAX_GROWTH * opt.max_len + opt.snap
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_peak_and_mean_match_numpy_bit_for_bit(dtype):
+    from clipwright.segment import _mean, _peak
+
+    rng = np.random.default_rng(7)
+    for n in [*range(1, 130), 400, 1111]:
+        x = rng.normal(size=n).astype(dtype)
+        if n % 3 == 0:
+            x = np.round(x, 1)  # ties
+        assert _peak(x) == float(np.percentile(x, 95)), n
+        assert _mean(x) == float(np.mean(x)), n
+
+
+def test_candidates_are_unchanged_by_the_fast_peak_and_mean(monkeypatch):
+    from clipwright import segment
+
+    rng = np.random.default_rng(208)
+    for size, step in [(2400, 1.0), (7201, 1.0), (3000, 0.5)]:
+        sig = Signals(0.5, rng.normal(size=size), speech=rng.exponential(size=size),
+                      motion=rng.normal(size=size), cuts=tuple(rng.uniform(0, size / 2, 40)),
+                      boundaries=tuple(float(x) for x in range(0, size // 2, 7)))
+        fast = candidates(sig, Options(), step)
+        with monkeypatch.context() as m:
+            m.setattr(segment, "_peak", lambda seg: float(np.percentile(seg, 95)))
+            m.setattr(segment, "_mean", lambda x: float(np.mean(x)))
+            slow = candidates(sig, Options(), step)
+        assert fast == slow
