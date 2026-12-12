@@ -149,6 +149,14 @@ def measure(info: MediaInfo, start: float, end: float, chain: str | None = None,
 
 # measure passes after the first one, each through the gain chain
 CORRECTIONS = 4
+# how close to TARGET_LUFS a measured pass has to land to stop correcting
+GAIN_TOLERANCE = 0.5
+# lowest dB-of-loudness-per-dB-of-gain a secant step trusts, so one step is at most 4x the error
+MIN_SLOPE = 0.25
+
+
+def clamp_gain(gain: float) -> float:
+    return max(-MAX_GAIN_DB, min(MAX_GAIN_DB, gain))
 # the part of a clip's render progress the loudness passes get. On a 28s speech clip all five
 # passes took 4.7s and the x264 encode 4.5s; when the gain converges sooner the bar jumps ahead
 GAIN_SHARE = 0.4
@@ -159,9 +167,9 @@ def fit_gain(info: MediaInfo, start: float, end: float,
     """Gain that lands the clip on TARGET_LUFS after limiting. The limiter eats some loudness
     on peaky audio, so measure once more through the chain and correct.
 
-    Each pass decodes the clip's audio again. On a 28s TTS speech clip from an H.264/AAC MP4 all
-    five passes ran, 0.4-0.95s each (30-70x realtime, it varied between runs), 2.1-4.7s in all; on
-    a 28s range of a Roblox recording the one pass took 2.0s (14x). on_progress gets the fraction
+    Each pass decodes the clip's audio again, 0.4-0.95s on a 28s TTS speech clip from an H.264/AAC
+    MP4 (30-70x realtime, it varied between runs); that clip now takes four passes. On a 28s range
+    of a Roblox recording the one pass took 2.0s (14x). on_progress gets the fraction
     of the most passes it can take, so it jumps to 1.0 when the gain converges early."""
     def slot(i: int) -> ffprogress.Fraction | None:
         if on_progress is None:
@@ -171,14 +179,25 @@ def fit_gain(info: MediaInfo, start: float, end: float,
     loud = measure(info, start, end, on_progress=slot(0))
     if loud is None:
         return None
-    gain = TARGET_LUFS - loud
-    # the more gain, the more the limiter eats, so a single correction undershoots (-15.5 on
-    # test clips). A few cheap iterations converge to within half a dB.
+    gain = clamp_gain(TARGET_LUFS - loud)
+    # the more gain, the more the limiter eats, so adding the remaining error undershoots: on
+    # TTS speech each dB of gain only bought about 0.5 dB and four corrections ended at -15.3.
+    # Step along the line through the last two measured points instead (secant), starting from
+    # the unchained pass as the point at 0 dB.
+    prev_gain, prev_loud = 0.0, loud
     for i in range(CORRECTIONS):
         after = measure(info, start, end, gain_chain(gain), on_progress=slot(1 + i))
-        if after is None or abs(TARGET_LUFS - after) < 0.5:
+        if after is None or abs(TARGET_LUFS - after) < GAIN_TOLERANCE:
             break
-        gain = max(-MAX_GAIN_DB, min(MAX_GAIN_DB, gain + (TARGET_LUFS - after)))
+        step = gain - prev_gain
+        slope = (after - prev_loud) / step if step else 1.0
+        # gain can't buy more than its own dB of loudness; a flat or negative slope (noise in the
+        # measurement, the limiter fully engaged) would send the next guess far off
+        slope = max(MIN_SLOPE, min(1.0, slope))
+        prev_gain, prev_loud = gain, after
+        gain = clamp_gain(gain + (TARGET_LUFS - after) / slope)
+        if gain == prev_gain:  # pinned at MAX_GAIN_DB, another pass would measure the same
+            break
     if on_progress is not None:
         on_progress(1.0)
     return gain
