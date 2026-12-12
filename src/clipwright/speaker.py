@@ -23,7 +23,7 @@ import numpy as np
 import numpy.typing as npt
 
 from .follow import Keyframes
-from .motion import small_size
+from .motion import frame_progress, small_size
 from .probe import require
 
 Gray = npt.NDArray[np.uint8]
@@ -129,8 +129,10 @@ def faces_in(cur: Gray, prev: Gray | None, detect: Detector) -> list[Face]:
 
 def read_faces(path: Path, video_stream: int, width: int, height: int, start: float | None = None,
                duration: float | None = None, fps: float = 5.0, size: int = 480,
-               detect: Detector | None = None) -> Faces:
-    """Faces in [start, start + duration) (the whole video by default), sampled at `fps`."""
+               detect: Detector | None = None,
+               on_progress: Callable[[float], None] | None = None) -> Faces:
+    """Faces in [start, start + duration) (the whole video by default), sampled at `fps`.
+    on_progress gets the fraction of frames read when `duration` is given."""
     detect = detect or haar_detector()
     w, h = small_size(width, height, size)
     cmd = [require("ffmpeg"), "-v", "error", "-nostdin"]
@@ -142,6 +144,7 @@ def read_faces(path: Path, video_stream: int, width: int, height: int, start: fl
             "-vf", f"fps={fps:g},scale={w}:{h}:flags=area,format=gray", "-f", "rawvideo", "-"]
     frame_bytes = w * h
     frames: list[list[Face]] = []
+    report = frame_progress(on_progress, duration * fps if duration is not None else 0.0)
     # same pipe handling as motion.read_motion: stderr to a file so a chatty ffmpeg can't
     # deadlock us, and kill ffmpeg if we stop reading early
     with tempfile.TemporaryFile() as err:
@@ -157,6 +160,8 @@ def read_faces(path: Path, video_stream: int, width: int, height: int, start: fl
                 cur = np.frombuffer(buf, dtype=np.uint8).reshape(h, w)
                 frames.append(faces_in(cur, prev, detect))
                 prev = cur
+                if report is not None:
+                    report(len(frames))
             finished = True
         finally:
             proc.stdout.close()

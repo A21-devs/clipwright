@@ -70,9 +70,27 @@ def small_size(width: int, height: int, target: int = 96) -> tuple[int, int]:
     return target, max(2, round(target * height / width / 2) * 2)
 
 
+def frame_progress(on_progress: Callable[[float], None] | None,
+                   expected: float) -> Callable[[int], None] | None:
+    """on_frame callback for a rawvideo reader that expects about `expected` frames, passing the
+    fraction read on to on_progress. One call per frame is 54,000 calls on a 3 hour video, and
+    serve and the MCP server pass each one on, so it reports in 0.5% steps, about as often as
+    ffmpeg's -progress would. None when there's nothing to report to or no frame count."""
+    if on_progress is None or expected <= 0:
+        return None
+    step = max(1, int(expected / 200))
+
+    def report(n: int) -> None:
+        if n % step == 0:
+            on_progress(min(1.0, n / expected))
+    return report
+
+
 def read_motion(path: Path, video_stream: int, width: int, height: int, start: float | None = None,
-                duration: float | None = None, fps: float = 5.0, size: int = 96) -> Motion:
-    """Motion of [start, start + duration) (the whole video by default) sampled at `fps`."""
+                duration: float | None = None, fps: float = 5.0, size: int = 96,
+                on_progress: Callable[[float], None] | None = None) -> Motion:
+    """Motion of [start, start + duration) (the whole video by default) sampled at `fps`.
+    on_progress gets the fraction of frames read when `duration` is given."""
     w, h = small_size(width, height, size)
     cmd = [require("ffmpeg"), "-v", "error", "-nostdin"]
     if start is not None:
@@ -81,7 +99,8 @@ def read_motion(path: Path, video_stream: int, width: int, height: int, start: f
         cmd += ["-t", f"{duration:.3f}"]
     cmd += ["-i", str(path), "-map", f"0:{video_stream}", "-an",
             "-vf", f"fps={fps:g},scale={w}:{h}:flags=area,format=gray", "-f", "rawvideo", "-"]
-    return read_pipe(cmd, w, h, fps, f"motion analysis failed for {path.name}")[0]
+    report = frame_progress(on_progress, duration * fps if duration is not None else 0.0)
+    return read_pipe(cmd, w, h, fps, f"motion analysis failed for {path.name}", report)[0]
 
 
 def read_pipe(cmd: list[str], w: int, h: int, fps: float, error: str,

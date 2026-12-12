@@ -157,6 +157,10 @@ MIN_SLOPE = 0.25
 # passes (the most it can take) took 4.7s and the x264 encode 4.5s; when the gain converges
 # sooner the bar jumps ahead
 GAIN_SHARE = 0.4
+# the part the follow/speaker analysis gets; the gain passes and the encode split the rest. Measured
+# on 28s clips with x264: reading motion took 0.37s of an 11.6s follow render (TTS over gameplay)
+# and 0.43s of 3.1s (Roblox, silent track); reading faces 2.8s of 10.9s and 0.69s of 3.2s.
+ANALYSIS_SHARE = {"follow": 0.1, "speaker": 0.25}
 
 
 def clamp_gain(gain: float) -> float:
@@ -267,7 +271,8 @@ def exact_clip_cuts(info: MediaInfo, cuts: Sequence[float], start: float, end: f
 
 
 def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Ranges | None = None,
-                  size: tuple[int, int] = (W, H), cuts: Sequence[float] = ()) -> str | None:
+                  size: tuple[int, int] = (W, H), cuts: Sequence[float] = (),
+                  on_progress: ffprogress.Fraction | None = None) -> str | None:
     """crop x expression that pans toward the action in [start, end], or None when the source is
     already as narrow as the output or narrower (nothing to pan). `cuts` are the source's scene
     cut times (absolute), the camera reframes on them instead of panning. With jump cuts the
@@ -276,7 +281,8 @@ def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Range
     scaled_w = info.width * H / info.height
     if scaled_w <= W + 1:
         return None
-    m = motion.read_motion(info.path, info.video_stream, info.width, info.height, start, end - start)
+    m = motion.read_motion(info.path, info.video_stream, info.width, info.height, start, end - start,
+                           on_progress=on_progress)
     keys = follow.camera_path(motion.focus(m, window=1.0), step=1.0, window=W / scaled_w,
                               cuts=exact_clip_cuts(info, cuts, start, end))
     if keep:
@@ -285,7 +291,8 @@ def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Range
 
 
 def speaker_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Ranges | None = None,
-                   size: tuple[int, int] = (W, H), cuts: Sequence[float] = ()) -> str | None:
+                   size: tuple[int, int] = (W, H), cuts: Sequence[float] = (),
+                   on_progress: ffprogress.Fraction | None = None) -> str | None:
     """crop x expression that sits on whoever is talking in [start, end] and cuts between people,
     or None when the source is already as narrow as the output. `cuts` are the source's camera
     cuts (absolute), the crop re-picks on each one. Jump cuts are handled like `follow`: both
@@ -294,7 +301,8 @@ def speaker_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Rang
     scaled_w = info.width * H / info.height
     if scaled_w <= W + 1:
         return None
-    faces = speaker.read_faces(info.path, info.video_stream, info.width, info.height, start, end - start)
+    faces = speaker.read_faces(info.path, info.video_stream, info.width, info.height, start, end - start,
+                               on_progress=on_progress)
     keys = speaker.speaker_path(faces, window=W / scaled_w, cuts=exact_clip_cuts(info, cuts, start, end))
     if keep:
         keys = [(jumpcut.retime(t, keep), c) for t, c in keys]
@@ -358,9 +366,12 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
            cuts: Sequence[float] = ()) -> str | None:
     """Renders [start, end] of the source to `out`. Returns the crop x expression the follow and
     speaker layouts used (None for the others), so a cover can be cut with the same window.
-    on_progress gets the fraction of the clip done so far: the loudness passes take the first
-    GAIN_SHARE of it when the audio is normalized, the encode the rest. `cuts` are the source's
-    scene cut times, the follow and speaker layouts reframe on them."""
+    on_progress gets the fraction of the clip done so far: the loudness passes first when the
+    audio is normalized, then with the follow and speaker layouts the analysis, its
+    ANALYSIS_SHARE (its last bit, moving the scene cuts onto their frames, holds at the end of
+    it), then the encode. The passes and the encode split what the analysis leaves GAIN_SHARE to
+    the rest, so other layouts keep the split they had. `cuts` are the source's scene cut times,
+    the follow and speaker layouts reframe on them."""
     # libass paths on Windows need escaping (C\:/...), running in the subtitle's folder
     # with a bare file name avoids that. The name itself also goes into the filter graph,
     # where , ; ' [ ] and : mean something, so anything unusual gets a safe temp name.
@@ -380,16 +391,19 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
     # follow/speaker analysis run ffmpeg (and OpenCV) too, and a cancel lands in their progress
     try:
         normalize = info.has_audio and opts.normalize_audio
-        gain = fit_gain(info, start, end, part(0.0, GAIN_SHARE)) if normalize else None
+        analysis = ANALYSIS_SHARE.get(opts.layout, 0.0)
+        gain_end = GAIN_SHARE * (1 - analysis) if normalize else 0.0
+        analysis_end = gain_end + analysis
+        gain = fit_gain(info, start, end, part(0.0, gain_end)) if normalize else None
         crop_x: str | None = None
         size = frame_size(opts.aspect)
         if opts.layout == "follow":
-            crop_x = follow_crop_x(info, start, end, keep, size, cuts)
+            crop_x = follow_crop_x(info, start, end, keep, size, cuts, part(gain_end, analysis_end))
         elif opts.layout == "speaker":
-            crop_x = speaker_crop_x(info, start, end, keep, size, cuts)
+            crop_x = speaker_crop_x(info, start, end, keep, size, cuts, part(gain_end, analysis_end))
         cmd = build_command(info, start, end, out.resolve(), opts, subtitle_file, gain, crop_x, keep)
         length = jumpcut.kept_duration(keep) if keep else end - start
-        proc = ffprogress.run(cmd, length, part(GAIN_SHARE if normalize else 0.0, 1.0), cwd=workdir)
+        proc = ffprogress.run(cmd, length, part(analysis_end, 1.0), cwd=workdir)
     finally:
         if temp_sub:
             temp_sub.unlink(missing_ok=True)
