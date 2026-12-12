@@ -29,6 +29,7 @@ Changed:
 - The whisper model load and its first download are logged (#127), without huggingface_hub's symlink and token notices (#201)
 
 Fixed:
+- Speech clips came out around -15 LUFS instead of -14: the gain corrections crept up on the limiter and ran out of passes. They now step along the measured slope and land within 0.5 dB in four passes on the TTS test clips (#198)
 - Clips were picked from the end of the audio track when it runs on past the last frame (#193)
 - A failed single-video run printed a Python traceback instead of an error line (#194)
 - Ctrl+C during a run printed a KeyboardInterrupt traceback. It now prints `stopped` and exits 130, and in folder mode stops the whole batch (#197)

@@ -104,3 +104,49 @@ def test_keeping_everything_renders_straight_through():
     plain = build_command(INFO, 100, 110, Path("o.mp4"), RenderOptions(encoder="libx264"))
     full = build_command(INFO, 100, 110, Path("o.mp4"), RenderOptions(encoder="libx264"), keep=[(0.0, 10.0)])
     assert plain == full
+
+
+def _limiter_measure(calls: list[float], loud: float, knee: float, slope: float):  # type: ignore[no-untyped-def]
+    """Fake measure: gain passes through 1:1 up to `knee` dB, past that the limiter lets only
+    `slope` of each extra dB through. Records the gain of every chained pass."""
+    import re
+
+    def fake(info, start, end, chain=None, on_progress=None):  # type: ignore[no-untyped-def]
+        if chain is None:
+            return loud
+        gain = float(re.match(r"volume=(-?[\d.]+)dB", chain).group(1))  # type: ignore[union-attr]
+        calls.append(gain)
+        return loud + min(gain, knee) + max(0.0, gain - knee) * slope
+    return fake
+
+
+def test_fit_gain_reaches_the_target_through_a_hard_limiter(monkeypatch):
+    from clipwright import render as r
+
+    calls: list[float] = []
+    # each dB past 3 dB only buys 0.3 dB: adding the raw error ended at -14.7 after four passes
+    monkeypatch.setattr(r, "measure", _limiter_measure(calls, -20.0, 3.0, 0.3))
+    gain = r.fit_gain(INFO, 0.0, 10.0)
+    assert gain is not None and len(calls) <= r.CORRECTIONS
+    # the returned gain is one that was measured, and measured within tolerance
+    assert gain == pytest.approx(calls[-1], abs=0.01)
+    assert abs(-20.0 + 3.0 + (gain - 3.0) * 0.3 - r.TARGET_LUFS) < r.GAIN_TOLERANCE
+
+
+def test_fit_gain_stops_when_pinned_at_the_gain_limit(monkeypatch):
+    from clipwright import render as r
+
+    calls: list[float] = []
+    # nearly silent and the limiter flattens everything: no gain gets there
+    monkeypatch.setattr(r, "measure", _limiter_measure(calls, -45.0, 0.0, 0.0))
+    assert r.fit_gain(INFO, 0.0, 10.0) == r.MAX_GAIN_DB
+    assert calls == [pytest.approx(r.MAX_GAIN_DB)]
+
+
+def test_fit_gain_one_correction_is_enough_without_a_limiter(monkeypatch):
+    from clipwright import render as r
+
+    calls: list[float] = []
+    monkeypatch.setattr(r, "measure", _limiter_measure(calls, -22.0, 99.0, 1.0))
+    assert r.fit_gain(INFO, 0.0, 10.0) == pytest.approx(8.0)
+    assert len(calls) == 1
