@@ -91,7 +91,7 @@ Each time one of them is said inside a window it scores higher (up to three time
 ## Output
 
 For each clip:
-- 1080x1920 H.264 MP4. It uses NVENC if you have an NVIDIA GPU, otherwise x264.
+- H.264 MP4 (1080x1920 by default).
 - Audio normalized to -14 LUFS (the usual target for shorts platforms).
 - Captions: word-by-word with the current word highlighted, burned in. The `.ass` file is kept next to the video if you want to edit it.
 - A cover `.jpg` per clip (720x1280), taken from the finished clip near its loudest moment, picking the sharpest frame within a second of it.
@@ -115,6 +115,12 @@ Caption styles (`--caption-style`):
 `--hook` puts a title at the top for the first 3 seconds, the part that decides whether someone keeps watching. It's the `--copy` title when there is one, otherwise the clip's first sentence. Re-rendering a clip on the review page keeps it.
 
 `--jumpcut` cuts pauses longer than half a second out of each clip, keeping 0.1s on each side so words aren't clipped. Captions are retimed to match. A pause is anything 25 dB under the clip's loud parts, so constant game audio is left alone.
+
+### Speed and quality
+
+- **Video:** `--encoder auto` (the default) checks whether ffmpeg lists `h264_nvenc`, then tries a short test encode. If NVENC is missing or the test fails (for example, with an older driver), it uses `libx264` on the CPU. If the render looks wrong, try `--encoder libx264` to skip the test and force CPU encoding. `--encoder h264_nvenc` forces NVENC without the fallback.
+- **Transcription:** Whisper uses `--model small` by default. Try `tiny` or `base` for a quicker pass, or `medium` or `large-v3` if the captions need work. An existing subtitle file skips Whisper altogether.
+- **Language:** If Whisper guesses wrong on a short clip or one with lots of music, set the spoken language, e.g. `--language en` for English. For links, this also selects which subtitles to request.
 
 ## Links
 
