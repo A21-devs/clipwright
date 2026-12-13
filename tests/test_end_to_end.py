@@ -204,9 +204,10 @@ def test_a_frozen_screen_gives_fewer_clips_instead_of_padding(tmp_path: Path):
               render=RenderOptions(encoder="libx264"), captions=False, cache=False)
     logs: list[str] = []
     manifest = json.loads(run(job, log=logs.append).read_text())
-    assert len(manifest["clips"]) == 1
-    assert manifest["clips"][0]["start"] < 30
-    assert any(m.startswith("only 1 clip worth keeping, not 3 (") and "still screen" in m for m in logs), logs
+    # two 15s clips 5s apart fit in the 30s that move (#209), the third would be a still screen
+    assert len(manifest["clips"]) == 2
+    assert all(c["start"] < 30 and c["end"] <= 36 for c in manifest["clips"])
+    assert any(m.startswith("only 2 clips worth keeping, not 3 (") and "still screen" in m for m in logs), logs
 
 
 def test_a_video_where_nothing_happens_says_so(tmp_path: Path):
