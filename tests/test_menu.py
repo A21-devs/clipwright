@@ -1,7 +1,12 @@
-"""The menu's settings model (#269): built from the argparse parsers and turned back into argv."""
+"""The terminal menu: its settings model, built from the argparse parsers and turned back into argv
+(#269), and the screens that drive it (#270)."""
 
 import argparse
-from collections.abc import Callable
+import io
+import json
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 
@@ -145,3 +150,220 @@ def test_ai_backends_that_arent_installed_say_so(monkeypatch: pytest.MonkeyPatch
     assert menu.why_not(s, "claude") == "Claude Code isn't installed"
     assert menu.why_not(s, "ollama") == "Ollama isn't installed"
     assert menu.why_not(s, "openai") == ""  # a server URL, nothing to look for
+
+
+# --- the screens ---
+
+def keys(*presses: str) -> menu.KeyReader:
+    it: Iterator[str] = iter(presses)
+
+    def read() -> str:
+        try:
+            return next(it)
+        except StopIteration:
+            raise AssertionError("the menu asked for more keys than the test gave") from None
+
+    return read
+
+
+def answers(*lines: str) -> menu.KeyReader:
+    it = iter(lines)
+    return lambda _prompt="": next(it)
+
+
+def make(tmp_path: Path, presses: list[str], typed: list[str] | None = None,
+         store_data: dict[str, object] | None = None) -> tuple[menu.Menu, list[list[str]], io.StringIO]:
+    out = io.StringIO()
+    ran: list[list[str]] = []
+    term = menu.Term(out=out, keys=keys(*presses), ask=answers(*(typed or [])), ansi=True, width=100)
+    store = menu.Store(tmp_path / "menu.json", dict(store_data or {}))
+    return menu.Menu(term, store, run=lambda argv: ran.append(argv) or 0), ran, out
+
+
+@pytest.fixture
+def video(tmp_path: Path) -> Path:
+    v = tmp_path / "my stream.mp4"
+    v.write_bytes(b"")
+    return v
+
+
+@pytest.fixture(autouse=True)
+def no_picker(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the tests type paths, a real file picker would open a window
+    monkeypatch.setattr(menu, "can_browse", lambda: False)
+
+
+# --- paths ---
+
+@pytest.mark.parametrize(("typed", "want"), [
+    (r"& 'C:\Videos\my stream.mp4'", r"C:\Videos\my stream.mp4"),
+    ('"C:\\Videos\\a b.mkv"', r"C:\Videos\a b.mkv"),
+    ("  /home/me/v.mp4  ", "/home/me/v.mp4"),
+    ("https://www.youtube.com/watch?v=abc", "https://www.youtube.com/watch?v=abc"),
+])
+def test_clean_path_handles_pasted_and_dropped_paths(typed: str, want: str) -> None:
+    assert menu.clean_path(typed) == want
+
+
+def test_clips_folder(tmp_path: Path, video: Path) -> None:
+    assert menu.clips_folder(str(video), {}) == video.with_name("my stream_shorts")
+    assert menu.clips_folder(str(tmp_path), {}) == tmp_path
+    assert menu.clips_folder(str(video), {"out": "x"}) == Path("x")
+
+
+# --- remembered settings ---
+
+def test_store_round_trip_and_filters_bad_values(tmp_path: Path) -> None:
+    settings = menu.settings_of(cli.build_parser())
+    store = menu.Store(tmp_path / "sub" / "menu.json", {})
+    store.remember("clips", {"layout": "crop", "hook": True, "count": "3"}, "a.mp4")
+    again = menu.Store.load(tmp_path / "sub" / "menu.json")
+    assert again.values("clips", settings) == {"layout": "crop", "hook": True, "count": "3"}
+    assert again.recent() == ["a.mp4"]
+    again.data["clips"] = {"layout": "sideways", "hook": "yes", "gone": 1, "count": "4"}
+    assert again.values("clips", settings) == {"count": "4"}
+
+
+def test_store_ignores_a_broken_file(tmp_path: Path) -> None:
+    (tmp_path / "menu.json").write_text("{nope", encoding="utf-8")
+    assert menu.Store.load(tmp_path / "menu.json").data == {}
+
+
+def test_recent_keeps_the_newest_first_without_repeats(tmp_path: Path) -> None:
+    store = menu.Store(tmp_path / "m.json", {})
+    for name in ["a", "b", "a", *[str(i) for i in range(10)]]:
+        store.remember("clips", {}, name)
+    assert store.recent()[0] == "9"
+    assert len(store.recent()) == menu.MAX_RECENT
+    assert len(set(store.recent())) == len(store.recent())
+
+
+# --- driving the screens ---
+
+def test_make_clips_with_changed_settings(tmp_path: Path, video: Path) -> None:
+    by = {s.dest: i for i, s in enumerate(menu.settings_of(cli.build_parser()))}
+    assert by["count"] == 0  # the first setting, right under Start and Video
+    presses = [
+        "1",                      # main menu: Make clips
+        "1",                      # source: type a path
+        "down", "down", "enter",  # settings: Number of clips
+        "down", "down", "down", "down", "down", "down", "enter",  # Frame: platform, min, max, keywords, layout, aspect
+        "down", "down", "enter",  # auto -> 9:16 -> 1:1
+        "home", "enter",          # Start
+        "enter",                  # the "Done" pause
+        "2",                      # Make more clips, Main menu, Quit (no clips folder in this test)
+        "6",                      # main menu: Quit
+    ]
+    m, ran, _ = make(tmp_path, presses, typed=[f'"{video}"', "3"])
+    with pytest.raises(menu.Quit):
+        m.main()
+    assert ran == [[str(video), "--count", "3", "--aspect", "1:1"]]
+    saved = json.loads((tmp_path / "menu.json").read_text(encoding="utf-8"))
+    assert saved["clips"] == {"count": "3", "aspect": "1:1"}
+    assert saved["recent"] == [str(video)]
+
+
+def test_bad_combination_is_shown_and_nothing_runs(tmp_path: Path, video: Path) -> None:
+    store = {"clips": {"copy": "ollama", "no_captions": True}}
+    presses = ["1", "1", "enter", "enter", "esc", "esc", "6"]
+    m, ran, out = make(tmp_path, presses, typed=[str(video)], store_data=store)
+    with pytest.raises(menu.Quit):
+        m.main()
+    assert ran == []
+    assert "--no-captions" in out.getvalue()
+
+
+def test_flags_toggle_and_reset_clears_everything(tmp_path: Path) -> None:
+    m, _, _ = make(tmp_path, [])
+    settings = menu.settings_of(cli.build_parser())
+    hook = next(s for s in settings if s.dest == "hook")
+    values: dict[str, object] = {}
+    m.edit(hook, values)
+    assert values == {"hook": True}
+    m.edit(hook, values)
+    assert values == {}
+
+
+def test_typed_values_are_checked(tmp_path: Path) -> None:
+    m, _, out = make(tmp_path, [], typed=["lots", "4"])
+    count = next(s for s in menu.settings_of(cli.build_parser()) if s.dest == "count")
+    values: dict[str, object] = {}
+    m.edit(count, values)
+    assert values == {"count": "4"}
+    assert "isn't a valid value" in out.getvalue()
+
+
+def test_minus_resets_a_typed_value(tmp_path: Path) -> None:
+    m, _, _ = make(tmp_path, [], typed=["-"])
+    count = next(s for s in menu.settings_of(cli.build_parser()) if s.dest == "count")
+    values: dict[str, object] = {"count": "4"}
+    m.edit(count, values)
+    assert values == {}
+
+
+def test_a_missing_file_is_refused(tmp_path: Path) -> None:
+    m, ran, out = make(tmp_path, ["1", "1", "enter", "esc", "esc", "6"], typed=[str(tmp_path / "nope.mp4")])
+    with pytest.raises(menu.Quit):
+        m.main()
+    assert ran == []
+    assert "doesn't exist" in out.getvalue()
+
+
+def test_watch_runs_the_watch_command(tmp_path: Path) -> None:
+    presses = ["2", "1", "enter", "enter", "6"]
+    m, ran, _ = make(tmp_path, presses, typed=[str(tmp_path)])
+    with pytest.raises(menu.Quit):
+        m.main()
+    assert ran == [["watch", str(tmp_path)]]
+
+
+def test_review_page_runs_serve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(menu.webbrowser, "open", opened.append)
+    presses = ["3", "enter", "enter", "6"]
+    m, ran, _ = make(tmp_path, presses)
+    with pytest.raises(menu.Quit):
+        m.main()
+    assert ran == [["serve"]]
+
+
+def test_ctrl_c_in_the_menu_quits_cleanly(tmp_path: Path) -> None:
+    def interrupted() -> str:
+        raise KeyboardInterrupt
+
+    term = menu.Term(out=io.StringIO(), keys=interrupted, ansi=True)
+    assert menu.run_menu(term, menu.Store(tmp_path / "m.json", {}), run=lambda a: 0) == 0
+
+
+def test_ctrl_c_during_a_run_comes_back_to_the_menu(tmp_path: Path, video: Path) -> None:
+    def stopped(_argv: list[str]) -> int:
+        raise KeyboardInterrupt
+
+    out = io.StringIO()
+    term = menu.Term(out=out, keys=keys("1", "1", "enter", "enter", "3", "6"), ask=answers(str(video)), ansi=True)
+    assert menu.run_menu(term, menu.Store(tmp_path / "m.json", {}), run=stopped) == 0
+    assert "stopped" in out.getvalue()
+
+
+def test_typed_fallback_without_arrow_keys(tmp_path: Path, video: Path) -> None:
+    out = io.StringIO()
+    ran: list[list[str]] = []
+    term = menu.Term(out=out, keys=None, ask=answers("1", "1", str(video), "1", "", "3", "6"), ansi=False)
+    menu.run_menu(term, menu.Store(tmp_path / "m.json", {}), run=lambda a: ran.append(a) or 0)
+    assert ran == [[str(video)]]
+
+
+# --- how cli.main gets there ---
+
+def test_no_arguments_without_a_terminal_is_still_a_usage_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    with pytest.raises(SystemExit) as e:
+        cli.main([])
+    assert e.value.code == 2
+
+
+def test_menu_subcommand_opens_the_menu(monkeypatch: pytest.MonkeyPatch) -> None:
+    called: list[bool] = []
+    monkeypatch.setattr(menu, "run_menu", lambda: called.append(True) or 0)
+    assert cli.main(["menu"]) == 0
+    assert called == [True]
