@@ -8,8 +8,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from clipwright import cache, pipeline, scenes
+from clipwright import cache, pipeline, render, scenes
 from clipwright.pipeline import Job, rerender_clip, run
+from clipwright.probe import MediaInfo
 from clipwright.render import RenderOptions, clip_cuts
 from clipwright.segment import Options
 
@@ -203,4 +204,52 @@ def test_refine_all_keeps_the_times_when_ffmpeg_fails(tmp_path: Path):
         pytest.skip("needs ffmpeg")
     src = tmp_path / "broken.mp4"
     src.write_bytes(b"not a video")
-    assert scenes.refine_all(src, 0, [1.0, 9.0], 30.0) == [1.0, 9.0]
+    failed: list[int] = []
+    assert scenes.refine_all(src, 0, [1.0, 9.0], 30.0, on_fail=failed.append) == [1.0, 9.0]
+    assert failed == [2]  # one run, both cuts in it
+
+
+def test_refine_all_reports_each_failed_run(monkeypatch: pytest.MonkeyPatch):
+    # three groups, two inputs a run: the first run fails, the second works
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], *_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1 if len(calls) == 1 else 0, "", "")
+
+    monkeypatch.setattr(scenes, "require", lambda name: name)
+    monkeypatch.setattr(scenes.subprocess, "run", run)
+    monkeypatch.setattr(scenes, "MAX_INPUTS", 2)
+    failed: list[int] = []
+    got = scenes.refine_all(Path("x.mp4"), 0, [1.0, 1.1, 20.0, 40.0], 30.0, on_fail=failed.append)
+    assert len(calls) == 2
+    assert failed == [3]  # 1.0 and 1.1 share an input, 20.0 has its own, 40.0 went in the run that worked
+    assert got == [1.0, 1.1, 20.0, 40.0]  # nothing scored, so unchanged either way
+    assert scenes.refine_all(Path("x.mp4"), 0, [1.0], 30.0) == [1.0]  # no on_fail is fine
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_failed_refine_is_logged_and_the_clip_still_renders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    src = tmp_path / "cut.mp4"
+    _box_cut_video(src)
+    real_run = subprocess.run
+
+    def run(cmd, *a, **k):
+        if any("metadata@g0" in str(c) for c in cmd):  # only the refine's ffmpeg fails
+            return subprocess.CompletedProcess(cmd, 1, "", "Invalid data found when processing input")
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr(scenes.subprocess, "run", run)
+    lines: list[str] = []
+    info = MediaInfo(src, 12, 1280, 720, 30, False, 0)
+    out = tmp_path / "out.mp4"
+    opts = RenderOptions(layout="follow", encoder="libx264", normalize_audio=False)
+    render.render(info, 1.0, 11.0, out, opts, cuts=[5.0], log=lines.append)
+    assert lines == ["         couldn't find the exact frames of 1 scene cut, "
+                     "the camera may move a few frames off them"]
+    assert out.is_file() and out.stat().st_size > 0
+    # cuts outside the clip aren't refined, so there's nothing to fail or log
+    lines.clear()
+    render.render(info, 6.0, 11.0, out, opts, cuts=[5.0], log=lines.append)
+    assert lines == []
