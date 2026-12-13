@@ -21,7 +21,8 @@ sentence ends so they don't start or stop mid-word, and picked greedily without 
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -348,14 +349,98 @@ def candidates(sig: Signals, opt: Options, step: float = 1.0) -> list[Clip]:
 
 
 def pick(cands: list[Clip], opt: Options) -> list[Clip]:
-    """Greedy best-first selection with no overlaps (plus min_gap), returned in time order."""
+    """Greedy best-first selection with no overlaps (plus min_gap), returned in time order.
+
+    Greedy can come up short of `count` when a pick in the middle of a short video blocks the room
+    on both sides (#209). Then the most clips that fit, up to `count`, are picked instead, keeping
+    as many of greedy's best picks as still allows that many (see _fill)."""
+    chosen = greedy_pick(cands, opt)
+    if len(chosen) < opt.count:
+        chosen = _fill(cands, chosen, opt)
+    return sorted(chosen, key=lambda c: c.start)
+
+
+def greedy_pick(cands: Sequence[Clip], opt: Options) -> list[Clip]:
+    """The best-first pick alone, in score order: the best separate windows, which is what the
+    --pick shortlist wants (it isn't trying to make `count` clips, so it has no use for _fill)."""
     chosen: list[Clip] = []
     for c in sorted(cands, key=lambda c: c.score, reverse=True):
         if len(chosen) >= opt.count:
             break
-        if all(c.end + opt.min_gap <= o.start or c.start >= o.end + opt.min_gap for o in chosen):
+        if _apart(c, chosen, opt.min_gap):
             chosen.append(c)
-    return sorted(chosen, key=lambda c: c.start)
+    return chosen
+
+
+def _apart(c: Clip, others: Sequence[Clip], gap: float) -> bool:
+    return all(c.end + gap <= o.start or c.start >= o.end + gap for o in others)
+
+
+def _fill(cands: list[Clip], greedy: list[Clip], opt: Options) -> list[Clip]:
+    """More clips than greedy's, if more fit: the most that fit (up to opt.count), keeping
+    greedy's top k picks for the largest k that still leaves room for that many, with the rest
+    the best total score around them. So the best window stays whenever it can, and is only given
+    up when the clips can't all fit with it (the 39s case in #209). greedy is in score order."""
+    unconstrained = _most_that_fit(cands, opt.count, opt.min_gap)
+    most = len(unconstrained)
+    if most <= len(greedy):
+        return greedy
+
+    def keeping(k: int) -> list[Clip] | None:
+        kept = greedy[:k]
+        rest = _most_that_fit([c for c in cands if _apart(c, kept, opt.min_gap)], most - k, opt.min_gap)
+        return kept + rest if k + len(rest) == most else None
+
+    # keeping more of greedy's picks only takes room away, so if k works every smaller k does:
+    # binary search for the largest k (a few DP passes, not one per pick)
+    found, lo, hi = unconstrained, 0, len(greedy)  # k = 0 is the unconstrained fit
+    while lo < hi:
+        k = (lo + hi + 1) // 2
+        if (attempt := keeping(k)) is not None:
+            found, lo = attempt, k
+        else:
+            hi = k - 1
+    return found
+
+
+def _most_that_fit(cands: list[Clip], count: int, gap: float) -> list[Clip]:
+    """The most candidates, up to `count`, that fit with no overlaps and `gap` seconds between
+    them, and of those the set with the highest total score.
+
+    Weighted interval scheduling with a cap on the number picked. Sorted by end, `best[k][i]` is
+    the highest total of k clips taken from the first i candidates: either candidate i-1 isn't in
+    it (best[k][i-1]) or it is, after k-1 clips that end `gap` before it starts. That's a running
+    max over the candidates, so each k is one numpy pass: about 50 ms for count 6 on a 3 hour
+    video's 32,000 candidates."""
+    if count <= 0 or not cands:
+        return []
+    order = sorted(cands, key=lambda c: c.end)
+    ends = [c.end for c in order]
+    scores = np.array([c.score for c in order])
+    # how many candidates end early enough to go before each one (the same test greedy uses,
+    # with a hair of slack so a clip ending exactly `gap` before another isn't lost to rounding)
+    before = np.array([bisect_right(ends, c.start - gap + 1e-9) for c in order])
+    n = len(order)
+    prev = np.zeros(n + 1)  # k = 0: nothing picked, total 0
+    levels: list[npt.NDArray[np.float64]] = []
+    for _ in range(count):
+        take = prev[before] + scores  # candidate j last, after the best k-1 that end before it
+        cur = np.empty(n + 1)
+        cur[0] = -np.inf
+        np.maximum.accumulate(take, out=cur[1:])
+        if not np.isfinite(cur[n]):
+            break  # no room for one more
+        levels.append(take)
+        prev = cur
+    # walk back from the most clips that fit: the last candidate of the best set among the first
+    # i is the one whose `take` is that running max, then the rest end before it
+    picked: list[Clip] = []
+    i = n
+    for take in reversed(levels):
+        j = int(np.argmax(take[:i]))
+        picked.append(order[j])
+        i = int(before[j])
+    return picked
 
 
 def find_clips(sig: Signals, opt: Options) -> list[Clip]:

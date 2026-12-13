@@ -16,7 +16,7 @@ from dataclasses import replace
 from typing import Any
 
 from . import copywriting
-from .segment import Clip, Options, Signals, candidates, pick
+from .segment import Clip, Options, Signals, candidates, greedy_pick, pick
 from .transcribe import Word
 
 SHORTLIST_FACTOR = 3   # rate 3x as many windows as clips wanted
@@ -62,7 +62,8 @@ def shortlist(sig: Signals, opt: Options, cands: Sequence[Clip] | None = None) -
     """The best non-overlapping windows by signal score, more than will be kept. `cands` is
     segment.candidates(sig, opt) when the caller already has it."""
     size = min(MAX_SHORTLIST, max(opt.count, opt.count * SHORTLIST_FACTOR))
-    return pick(list(cands) if cands is not None else candidates(sig, opt), replace(opt, count=size))
+    found = greedy_pick(list(cands) if cands is not None else candidates(sig, opt), replace(opt, count=size))
+    return sorted(found, key=lambda c: c.start)
 
 
 def transcript(words: Sequence[Word], clip: Clip) -> str:
