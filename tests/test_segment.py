@@ -3,6 +3,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from clipwright import aipick
 from clipwright.segment import Clip, Options, Signals, candidates, find_clips, is_dead, motion_signal, pick
 
 
@@ -383,12 +384,14 @@ def test_greedy_picks_are_kept_when_they_already_make_count():
         assert pick(cands, opt) == greedy
 
 
-def test_short_greedy_gets_the_most_clips_that_fit_with_the_best_total():
+def test_short_greedy_gets_the_most_clips_that_fit_and_keeps_its_best_picks():
     # brute force over small random candidate sets: when greedy comes up short, pick finds the
-    # largest set that fits (up to count), and the best total score among sets that size
+    # largest set that fits (up to count), and keeps greedy's best window whenever a set that
+    # large can have it
     from itertools import combinations
 
     rng = np.random.default_rng(7)
+    filled = kept_best = 0
     for _ in range(300):
         cands = []
         for _ in range(int(rng.integers(1, 9))):
@@ -405,11 +408,41 @@ def test_short_greedy_gets_the_most_clips_that_fit_with_the_best_total():
         greedy = _greedy(cands, opt)
         most = max(k for k in range(opt.count + 1) if any(fits(g) for g in combinations(cands, k)))
         assert len(got) == max(len(greedy), most)
-        if len(got) > len(greedy):
-            best = max(sum(c.score for c in g) for g in combinations(cands, most) if fits(g))
-            assert sum(c.score for c in got) == pytest.approx(best)
-        else:
+        if len(got) == len(greedy):
             assert got == greedy
+            continue
+        filled += 1
+        best = max(greedy, key=lambda c: c.score)
+        if any(best in g and fits(g) for g in combinations(cands, most)):
+            assert best in got
+            kept_best += 1
+    assert filled > 20 and kept_best > 0  # the random cases really go through both paths
+
+
+def test_the_best_window_stays_when_the_clips_fit_around_it():
+    # greedy takes 20-40 and then 67-87, which leaves no room for a third. Three fit with the
+    # best one kept (55-75 and 80-100 after it), but 5-25, 30-50 and 67-87 add up to more and
+    # would push it out
+    best = Clip(20, 40, 5.0)
+    cands = [best, Clip(67, 87, 4.0), Clip(5, 25, 3.0), Clip(30, 50, 3.0), Clip(55, 75, 1.0), Clip(80, 100, 1.0)]
+    opt = Options(count=3, min_gap=5)
+    assert len(_greedy(cands, opt)) == 2
+    assert pick(cands, opt) == [best, Clip(55, 75, 1.0), Clip(80, 100, 1.0)]
+
+
+def test_the_ai_shortlist_is_plain_greedy():
+    # a short video where 3x -n windows don't fit: the shortlist keeps the best windows instead of
+    # packing in as many as fit, so the strongest moment is always one the model sees
+    rng = np.random.default_rng(4)
+    loud = rng.normal(size=600) * 0.5
+    loud[300:330] += 3.0  # 150-165s
+    sig = Signals(0.5, loud)
+    opt = Options(count=6)
+    cands = candidates(sig, opt)
+    short = aipick.shortlist(sig, opt, cands)
+    assert len(short) < 18  # greedy came up short of 3x -n here
+    assert max(cands, key=lambda c: c.score) in short
+    assert short == sorted(_greedy(cands, replace(opt, count=18)), key=lambda c: c.start)
 
 
 def test_no_room_for_more_than_one():

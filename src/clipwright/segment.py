@@ -22,6 +22,7 @@ sentence ends so they don't start or stop mid-word, and picked greedily without 
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -351,19 +352,55 @@ def pick(cands: list[Clip], opt: Options) -> list[Clip]:
     """Greedy best-first selection with no overlaps (plus min_gap), returned in time order.
 
     Greedy can come up short of `count` when a pick in the middle of a short video blocks the room
-    on both sides (#209). Then the most clips that fit, up to `count`, are picked by `_most_that_fit`
-    instead, if that's more than greedy found."""
+    on both sides (#209). Then the most clips that fit, up to `count`, are picked instead, keeping
+    as many of greedy's best picks as still allows that many (see _fill)."""
+    chosen = greedy_pick(cands, opt)
+    if len(chosen) < opt.count:
+        chosen = _fill(cands, chosen, opt)
+    return sorted(chosen, key=lambda c: c.start)
+
+
+def greedy_pick(cands: Sequence[Clip], opt: Options) -> list[Clip]:
+    """The best-first pick alone, in score order: the best separate windows, which is what the
+    --pick shortlist wants (it isn't trying to make `count` clips, so it has no use for _fill)."""
     chosen: list[Clip] = []
     for c in sorted(cands, key=lambda c: c.score, reverse=True):
         if len(chosen) >= opt.count:
             break
-        if all(c.end + opt.min_gap <= o.start or c.start >= o.end + opt.min_gap for o in chosen):
+        if _apart(c, chosen, opt.min_gap):
             chosen.append(c)
-    if len(chosen) < opt.count:
-        packed = _most_that_fit(cands, opt.count, opt.min_gap)
-        if len(packed) > len(chosen):
-            chosen = packed
-    return sorted(chosen, key=lambda c: c.start)
+    return chosen
+
+
+def _apart(c: Clip, others: Sequence[Clip], gap: float) -> bool:
+    return all(c.end + gap <= o.start or c.start >= o.end + gap for o in others)
+
+
+def _fill(cands: list[Clip], greedy: list[Clip], opt: Options) -> list[Clip]:
+    """More clips than greedy's, if more fit: the most that fit (up to opt.count), keeping
+    greedy's top k picks for the largest k that still leaves room for that many, with the rest
+    the best total score around them. So the best window stays whenever it can, and is only given
+    up when the clips can't all fit with it (the 39s case in #209). greedy is in score order."""
+    unconstrained = _most_that_fit(cands, opt.count, opt.min_gap)
+    most = len(unconstrained)
+    if most <= len(greedy):
+        return greedy
+
+    def keeping(k: int) -> list[Clip] | None:
+        kept = greedy[:k]
+        rest = _most_that_fit([c for c in cands if _apart(c, kept, opt.min_gap)], most - k, opt.min_gap)
+        return kept + rest if k + len(rest) == most else None
+
+    # keeping more of greedy's picks only takes room away, so if k works every smaller k does:
+    # binary search for the largest k (a few DP passes, not one per pick)
+    found, lo, hi = unconstrained, 0, len(greedy)  # k = 0 is the unconstrained fit
+    while lo < hi:
+        k = (lo + hi + 1) // 2
+        if (attempt := keeping(k)) is not None:
+            found, lo = attempt, k
+        else:
+            hi = k - 1
+    return found
 
 
 def _most_that_fit(cands: list[Clip], count: int, gap: float) -> list[Clip]:
