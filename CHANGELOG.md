@@ -16,6 +16,7 @@ New:
 - A release workflow that publishes to PyPI with trusted publishing (#157)
 
 Changed:
+- `clipwright serve` and `clipwright watch` build their options with `build_serve_parser()` and `build_watch_parser()`, so the coming terminal menu (#222) can read every flag from the parsers. Groundwork in `clipwright.menu`: each flag as a setting with its label, group, choices and default, and back to the shortest argv (#269)
 - `--jumpcut` finds pauses over steady background noise (#146), and picks clips by their length after the pauses are cut, from pauses found once for the whole video during analysis (#223, #224). A clip that still comes out under `--min` is lengthened afterwards (#147)
 - `--layout follow` reframes on the source's scene cuts instead of panning across them (#149, #150), and `--layout speaker` cuts with the source's camera cuts (#151)
 - Covers are rendered from the source with the clip's layout, so they don't carry the burned-in caption (#105, #106, #107), and `--hook` draws the title on the cover too (#173)
