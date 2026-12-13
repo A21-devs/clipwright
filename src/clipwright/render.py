@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -263,10 +263,22 @@ def clip_cuts(cuts: Sequence[float], start: float, end: float) -> list[float]:
     return [round(c - start, 3) for c in sorted(cuts) if start < c < end]
 
 
-def exact_clip_cuts(info: MediaInfo, cuts: Sequence[float], start: float, end: float) -> list[float]:
+def exact_clip_cuts(info: MediaInfo, cuts: Sequence[float], start: float, end: float,
+                    log: Callable[[str], None] | None = None) -> list[float]:
     """clip_cuts with each cut moved to its real frame first. The analysis found them on a 5 fps
-    copy, and a crop step has to change with the picture, not up to 0.1 s away from it."""
-    exact = scenes.refine_all(info.path, info.video_stream, [c for c in cuts if start < c < end], info.fps)
+    copy, and a crop step has to change with the picture, not up to 0.1 s away from it. If that
+    ffmpeg run fails the cuts keep their 5 fps times and `log` gets one line saying so."""
+    missed = 0
+
+    def failed(n: int) -> None:
+        nonlocal missed
+        missed += n
+
+    exact = scenes.refine_all(info.path, info.video_stream, [c for c in cuts if start < c < end], info.fps,
+                              on_fail=failed)
+    if missed and log:
+        what = "1 scene cut" if missed == 1 else f"{missed} scene cuts"
+        log(f"         couldn't find the exact frames of {what}, the camera may move a few frames off them")
     return clip_cuts(exact, start, end)
 
 
@@ -279,7 +291,8 @@ def pans(info: MediaInfo, size: tuple[int, int] = (W, H)) -> bool:
 
 def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Ranges | None = None,
                   size: tuple[int, int] = (W, H), cuts: Sequence[float] = (),
-                  on_progress: ffprogress.Fraction | None = None) -> str | None:
+                  on_progress: ffprogress.Fraction | None = None,
+                  log: Callable[[str], None] | None = None) -> str | None:
     """crop x expression that pans toward the action in [start, end], or None when the source is
     already as narrow as the output or narrower (nothing to pan). `cuts` are the source's scene
     cut times (absolute), the camera reframes on them instead of panning. With jump cuts the
@@ -291,7 +304,7 @@ def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Range
     m = motion.read_motion(info.path, info.video_stream, info.width, info.height, start, end - start,
                            on_progress=on_progress)
     keys = follow.camera_path(motion.focus(m, window=1.0), step=1.0, window=W / scaled_w,
-                              cuts=exact_clip_cuts(info, cuts, start, end))
+                              cuts=exact_clip_cuts(info, cuts, start, end, log))
     if keep:
         keys = [(jumpcut.retime(t, keep), c) for t, c in keys]
     return follow.crop_x_expr(keys)
@@ -299,7 +312,8 @@ def follow_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Range
 
 def speaker_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Ranges | None = None,
                    size: tuple[int, int] = (W, H), cuts: Sequence[float] = (),
-                   on_progress: ffprogress.Fraction | None = None) -> str | None:
+                   on_progress: ffprogress.Fraction | None = None,
+                   log: Callable[[str], None] | None = None) -> str | None:
     """crop x expression that sits on whoever is talking in [start, end] and cuts between people,
     or None when the source is already as narrow as the output. `cuts` are the source's camera
     cuts (absolute), the crop re-picks on each one. Jump cuts are handled like `follow`: both
@@ -310,7 +324,7 @@ def speaker_crop_x(info: MediaInfo, start: float, end: float, keep: jumpcut.Rang
     scaled_w = info.width * H / info.height
     faces = speaker.read_faces(info.path, info.video_stream, info.width, info.height, start, end - start,
                                on_progress=on_progress)
-    keys = speaker.speaker_path(faces, window=W / scaled_w, cuts=exact_clip_cuts(info, cuts, start, end))
+    keys = speaker.speaker_path(faces, window=W / scaled_w, cuts=exact_clip_cuts(info, cuts, start, end, log))
     if keep:
         keys = [(jumpcut.retime(t, keep), c) for t, c in keys]
     return follow.crop_x_expr(keys)
@@ -370,7 +384,7 @@ def render_cover(info: MediaInfo, at: float, out: Path, opts: RenderOptions, cro
 def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOptions,
            subtitle_file: str | None = None, workdir: Path | None = None,
            keep: jumpcut.Ranges | None = None, on_progress: ffprogress.Fraction | None = None,
-           cuts: Sequence[float] = ()) -> str | None:
+           cuts: Sequence[float] = (), log: Callable[[str], None] | None = None) -> str | None:
     """Renders [start, end] of the source to `out`. Returns the crop x expression the follow and
     speaker layouts used (None for the others), so a cover can be cut with the same window.
     on_progress gets the fraction of the clip done so far: the loudness passes first when the
@@ -378,7 +392,8 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
     ANALYSIS_SHARE (its last bit, moving the scene cuts onto their frames, holds at the end of
     it), then the encode. The passes and the encode split what the analysis leaves GAIN_SHARE to
     the rest, so other layouts keep the split they had. `cuts` are the source's scene cut times,
-    the follow and speaker layouts reframe on them."""
+    the follow and speaker layouts reframe on them. `log` gets a line when those cuts couldn't be
+    moved onto their real frames."""
     # libass paths on Windows need escaping (C\:/...), running in the subtitle's folder
     # with a bare file name avoids that. The name itself also goes into the filter graph,
     # where , ; ' [ ] and : mean something, so anything unusual gets a safe temp name.
@@ -406,9 +421,9 @@ def render(info: MediaInfo, start: float, end: float, out: Path, opts: RenderOpt
         gain = fit_gain(info, start, end, part(0.0, gain_end)) if normalize else None
         crop_x: str | None = None
         if opts.layout == "follow":
-            crop_x = follow_crop_x(info, start, end, keep, size, cuts, part(gain_end, analysis_end))
+            crop_x = follow_crop_x(info, start, end, keep, size, cuts, part(gain_end, analysis_end), log)
         elif opts.layout == "speaker":
-            crop_x = speaker_crop_x(info, start, end, keep, size, cuts, part(gain_end, analysis_end))
+            crop_x = speaker_crop_x(info, start, end, keep, size, cuts, part(gain_end, analysis_end), log)
         cmd = build_command(info, start, end, out.resolve(), opts, subtitle_file, gain, crop_x, keep)
         length = jumpcut.kept_duration(keep) if keep else end - start
         proc = ffprogress.run(cmd, length, part(analysis_end, 1.0), cwd=workdir)

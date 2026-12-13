@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import ffprogress
@@ -63,7 +63,7 @@ def refine(path: Path, video_stream: int, at: float, fps: float, span: float = 1
 
 
 def refine_all(path: Path, video_stream: int, cuts: Sequence[float], fps: float, span: float = 1.0 / FPS,
-               threshold: float = THRESHOLD) -> list[float]:
+               threshold: float = THRESHOLD, on_fail: Callable[[int], None] | None = None) -> list[float]:
     """Cuts `scan` found, each moved to the real frame, in the same order. One ffmpeg run for up
     to MAX_INPUTS groups of cuts (see below).
 
@@ -78,6 +78,11 @@ def refine_all(path: Path, video_stream: int, cuts: Sequence[float], fps: float,
     windows, with a select that only scores frames inside the windows. Each group is its own `-ss`
     input, up to MAX_INPUTS of them per ffmpeg run, so most clips are one run and a clip with
     cuts spread over minutes is a few.
+
+    A cut that couldn't be looked at keeps its 5 fps time, and `on_fail` gets how many there were
+    (once per ffmpeg run that had any): every cut of a run that failed, and any cut whose window
+    decoded no frames at all, which is how a truncated or damaged file shows up (ffmpeg still
+    exits 0 on those). A window with frames that don't score is a fade, not a failure.
     """
     if not cuts:
         return []
@@ -90,13 +95,16 @@ def refine_all(path: Path, video_stream: int, cuts: Sequence[float], fps: float,
             groups.append([k])
     out = list(cuts)
     for b in range(0, len(groups), MAX_INPUTS):
-        _refine_groups(path, video_stream, cuts, windows, groups[b:b + MAX_INPUTS], fps, threshold, out)
+        missed = _refine_groups(path, video_stream, cuts, windows, groups[b:b + MAX_INPUTS], fps, threshold, out)
+        if missed and on_fail:
+            on_fail(missed)
     return out
 
 
 def _refine_groups(path: Path, video_stream: int, cuts: Sequence[float], windows: list[tuple[float, float]],
-                   groups: list[list[int]], fps: float, threshold: float, out: list[float]) -> None:
-    """refine_all for some of the groups, one ffmpeg with an input per group. Fills in `out`."""
+                   groups: list[list[int]], fps: float, threshold: float, out: list[float]) -> int:
+    """refine_all for some of the groups, one ffmpeg with an input per group. Fills in `out`, and
+    returns how many of the cuts it couldn't place (see refine_all)."""
     # ffmpeg decodes all inputs at once, each with a frame-threaded decoder of about as many
     # threads as cores by default. Splitting the cores between them keeps 8 inputs at a third of
     # the memory (134 MB instead of 371 MB on a 1940x1226 recording) at the same speed. One input
@@ -118,7 +126,8 @@ def _refine_groups(path: Path, video_stream: int, cuts: Sequence[float], windows
         cmd += ["-map", f"[s{g}]", "-f", "null", "-"]
     proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     if proc.returncode != 0:
-        return  # these cuts keep their times
+        return sum(len(members) for members in groups)  # these cuts keep their times
+    missed = 0
     for g, members in enumerate(groups):
         # back on the source's clock, from the time since this input's seek
         scores = [(starts[g] + t, v) for t, v in frame_scores(proc.stderr, f"metadata@g{g} ")]
@@ -126,7 +135,11 @@ def _refine_groups(path: Path, video_stream: int, cuts: Sequence[float], windows
             lo, hi = windows[k]
             # what a seek to lo with -t 2*span would have decoded
             mine = [(t, v) for t, v in scores if lo - 1e-6 <= t < hi - 1e-6]
+            if not mine:
+                missed += 1  # nothing decoded there, so it keeps its time
+                continue
             out[k] = _between_frames(mine, cuts[k], fps, threshold)
+    return missed
 
 
 def _between_frames(scores: list[tuple[float, float]], at: float, fps: float, threshold: float) -> float:

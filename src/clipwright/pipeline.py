@@ -346,7 +346,7 @@ def _render_one(info: MediaInfo, words: list[transcribe.Word], start: float, end
             srt = f"{base}{suffix}.srt"
             (out_dir / srt).write_text(srt_text, encoding="utf-8")
     crop_x = render(info, start, end, out_dir / name, opts, sub, workdir=out_dir, keep=keep, on_progress=on_progress,
-                    cuts=cuts)
+                    cuts=cuts, log=log)
     cover = f"{base}{suffix}.jpg"
     thumb: str | None = cover
     try:

@@ -16,6 +16,7 @@ New:
 - A release workflow that publishes to PyPI with trusted publishing (#157)
 
 Changed:
+- `clipwright serve` and `clipwright watch` build their options with `build_serve_parser()` and `build_watch_parser()`, so the coming terminal menu (#222) can read every flag from the parsers. Groundwork in `clipwright.menu`: each flag as a setting with its label, group, choices and default, and back to the shortest argv (#269)
 - On long videos the `--explain` lanes show a band between each bin's lowest and highest value under the line, so a pause or a still moment shorter than a bin (7.2s on a 3 hour video) shows, and each lane's printed minimum is the real one. `_explain.json` is version 2 with the bin minimums, and version 1 files still load (#218)
 - `--jumpcut` finds pauses over steady background noise (#146), and picks clips by their length after the pauses are cut, from pauses found once for the whole video during analysis (#223, #224). A clip that still comes out under `--min` is lengthened afterwards (#147)
 - `--layout follow` reframes on the source's scene cuts instead of panning across them (#149, #150), and `--layout speaker` cuts with the source's camera cuts (#151)
@@ -31,6 +32,7 @@ Changed:
 - The whisper model load and its first download are logged (#127), without huggingface_hub's symlink and token notices (#201)
 
 Fixed:
+- When moving a follow or speaker clip's scene cuts onto their real frames failed, the reframes stayed up to 0.1s off the cuts with nothing said. The run log now says how many cuts it couldn't place (#219)
 - Speech clips came out around -15 LUFS instead of -14: the gain corrections crept up on the limiter and ran out of passes. They now step along the measured slope and land within 0.5 dB in four passes on the TTS test clips (#198)
 - Clips were picked from the end of the audio track when it runs on past the last frame (#193)
 - A failed single-video run printed a Python traceback instead of an error line (#194)
