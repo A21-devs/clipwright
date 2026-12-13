@@ -92,7 +92,7 @@ def test_speaker_crop_reframes_on_camera_cuts(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(speaker, "read_faces", lambda *a, **k: Faces(10.0, wide + close))
     refined: list[float] = []
 
-    def refine_all(path: Path, stream: int, cuts: list[float], fps: float) -> list[float]:
+    def refine_all(path: Path, stream: int, cuts: list[float], fps: float, **_kw: object) -> list[float]:
         refined.extend(cuts)
         return [c - 0.017 for c in cuts]  # the real frames, as scenes.refine_all would find them
 

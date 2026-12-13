@@ -211,11 +211,15 @@ def job_from_args(args: argparse.Namespace, video: Path, out_dir: Path | None, s
     )
 
 
-def serve_main(argv: list[str]) -> int:
+def build_serve_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="clipwright serve", description="Run the local review server.")
     p.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default 8765, 0 = any free port)")
     p.add_argument("--downloads", type=Path, help="where pasted links are downloaded to (default: Videos/clipwright)")
-    args = p.parse_args(argv)
+    return p
+
+
+def serve_main(argv: list[str]) -> int:
+    args = build_serve_parser().parse_args(argv)
     if not 0 <= args.port <= 65535:
         print("error: --port must be between 0 and 65535", file=sys.stderr)
         return 2
@@ -229,7 +233,7 @@ def serve_main(argv: list[str]) -> int:
     return 0
 
 
-def watch_main(argv: list[str]) -> int:
+def build_watch_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="clipwright watch",
         description="Wait for new recordings in a folder (OBS and the like) and clip each one when it's finished. "
@@ -241,7 +245,11 @@ def watch_main(argv: list[str]) -> int:
                    help="seconds a file has to stop changing before it counts as finished (default 10)")
     p.add_argument("--interval", type=float, default=2.0, help="seconds between folder checks (default 2)")
     add_job_args(p)
-    args = p.parse_args(argv)
+    return p
+
+
+def watch_main(argv: list[str]) -> int:
+    args = build_watch_parser().parse_args(argv)
     if not args.folder.is_dir():
         print(f"error: {args.folder} is not a folder", file=sys.stderr)
         return 2
