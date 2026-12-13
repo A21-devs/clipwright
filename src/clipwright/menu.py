@@ -219,6 +219,14 @@ def check(argv: list[str]) -> str | None:
     return ns if isinstance(ns, str) else cli.check_job_args(ns)
 
 
+def check_serve(argv: list[str]) -> str | None:
+    """check() for `clipwright serve`."""
+    ns = _parse(cli.build_serve_parser(), argv)
+    if isinstance(ns, str):
+        return ns
+    return None if 0 <= ns.port <= 65535 else "the port must be between 0 and 65535"
+
+
 def check_watch(argv: list[str]) -> str | None:
     """check() for `clipwright watch`, with its own checks of --settle and --interval."""
     ns = _parse(cli.build_watch_parser(), argv)
@@ -828,15 +836,19 @@ class Menu:
             return
 
     def review(self) -> None:
-        argv = self.settings("Review page", "serve", cli.build_serve_parser(), [], "Start the review page")
+        argv = self.settings("Review page", "serve", cli.build_serve_parser(), [], "Start the review page",
+                             validate=check_serve)
         if argv is None:
             return
         port = cli.build_serve_parser().parse_args(argv).port
-        if port:
+        timer: threading.Timer | None = None
+        if port:  # 0 is any free port, there's no address to open yet
             timer = threading.Timer(1.5, webbrowser.open, [f"http://127.0.0.1:{port}/"])
             timer.daemon = True
             timer.start()
         self.run_command(["serve", *argv])
+        if timer is not None:
+            timer.cancel()  # serve gave up straight away (the port is taken): nothing to open
         self.term.pause()
 
     def agent(self) -> None:

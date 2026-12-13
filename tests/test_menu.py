@@ -367,3 +367,29 @@ def test_menu_subcommand_opens_the_menu(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(menu, "run_menu", lambda: called.append(True) or 0)
     assert cli.main(["menu"]) == 0
     assert called == [True]
+
+
+def test_a_bad_port_is_refused_before_serve_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(menu.webbrowser, "open", opened.append)
+    # Review page, Port, type 99999, Start: refused; then back out and quit
+    presses = ["3", "2", "1", "enter", "esc", "6"]
+    m, ran, out = make(tmp_path, presses, typed=["99999"])
+    with pytest.raises(menu.Quit):
+        m.main()
+    assert ran == [] and opened == []
+    assert "the port must be between 0 and 65535" in out.getvalue()
+    assert menu.check_serve(["--port", "8765"]) is None and menu.check_serve(["--port", "0"]) is None
+
+
+def test_no_browser_when_serve_gives_up_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # the port is taken: serve returns 2 straight away, before the browser would open
+    opened: list[str] = []
+    monkeypatch.setattr(menu.webbrowser, "open", opened.append)
+    out = io.StringIO()
+    term = menu.Term(out=out, keys=keys("1", "enter"), ask=answers(), ansi=True, width=100)
+    menu.Menu(term, menu.Store(tmp_path / "m.json", {}), run=lambda argv: 2).review()
+    import time
+
+    time.sleep(2.0)
+    assert opened == []
