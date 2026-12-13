@@ -409,8 +409,10 @@ svg {{ width: 100%; height: auto; display: block; }}
 .line {{ fill: none; stroke-width: 1.2; }}
 .l0 {{ stroke: var(--l0); stroke-width: 1.6; }} .l1 {{ stroke: var(--l1); }}
 .l2 {{ stroke: var(--l2); }} .l3 {{ stroke: var(--l3); }}
-.band {{ stroke: none; opacity: .3; }}
-.b0 {{ fill: var(--l0); }} .b1 {{ fill: var(--l1); }} .b2 {{ fill: var(--l2); }} .b3 {{ fill: var(--l3); }}
+/* the stroke keeps a dip one bin wide (under a pixel) a clear line, the fill is for the wide parts */
+.band {{ fill-opacity: .25; stroke-width: .8; stroke-opacity: .5; stroke-linejoin: round; }}
+.b0 {{ fill: var(--l0); stroke: var(--l0); }} .b1 {{ fill: var(--l1); stroke: var(--l1); }}
+.b2 {{ fill: var(--l2); stroke: var(--l2); }} .b3 {{ fill: var(--l3); stroke: var(--l3); }}
 .cut {{ stroke: var(--cut); stroke-width: 1; }}
 .kw {{ stroke: var(--kw); stroke-width: 2; }}
 .dead {{ fill: url(#dead); }}
