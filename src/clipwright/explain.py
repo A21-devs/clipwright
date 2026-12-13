@@ -11,7 +11,9 @@ Each signal the scorer uses gets a lane on a shared timeline:
 
 The picked clips are shaded across every lane and listed with their score and reasons below.
 Long videos are binned down to at most MAX_POINTS points per lane, so a 3 hour VOD is still a
-page of a few hundred KB.
+page of a few hundred KB. A binned lane keeps each bin's min and max and is drawn as a band
+between them with the max line on top, so a short dip (a pause, a still moment) shows as well as
+a short peak (#218).
 
 The binned lanes, cuts and keyword hits (a Timeline) are also saved as <video>_explain.json, so a
 clip re-timed on the review page can be shaded at its new range without analysing the video again.
@@ -46,9 +48,11 @@ ZSCORE_LANES = frozenset({"loudness", "motion"})
 @dataclass(frozen=True)
 class Lane:
     name: str
-    values: FloatArray    # on the hop timeline
+    values: FloatArray    # on the hop timeline, each bin's max once binned
     hop: float
     note: str = ""
+    # each bin's min, when the lane was binned (None: `values` are the samples themselves)
+    low: FloatArray | None = None
 
 
 def best_start_scores(cands: Sequence[Clip], duration: float) -> FloatArray:
@@ -90,26 +94,33 @@ def dead_spans(sig: Signals, opt: Options, scores: FloatArray) -> Spans:
 
 def downsample(values: FloatArray, max_points: int = MAX_POINTS) -> FloatArray:
     """At most max_points values, each the max of its bin, so short peaks survive."""
+    return bin_range(values, max_points)[1]
+
+
+def bin_range(values: FloatArray, max_points: int = MAX_POINTS) -> tuple[FloatArray, FloatArray]:
+    """(min, max) of each of at most max_points bins, ignoring NaN (a bin of only NaN is NaN).
+    Short enough lanes come back as they are, twice."""
     if len(values) <= max_points:
-        return values
-    edges = np.linspace(0, len(values), max_points + 1).astype(int)
-    out = np.empty(max_points)
-    for i in range(max_points):
-        chunk = values[edges[i]:edges[i + 1]]
-        out[i] = np.nan if np.all(np.isnan(chunk)) else np.nanmax(chunk)
-    return out
+        return values, values
+    # more values than bins, so every bin has at least one and the edges strictly increase
+    starts = np.linspace(0, len(values), max_points + 1).astype(int)[:-1]
+    return np.fmin.reduceat(values, starts), np.fmax.reduceat(values, starts)
 
 
 def _x(t: float, duration: float) -> float:
     return LABEL_W + (WIDTH - LABEL_W) * (t / duration if duration > 0 else 0.0)
 
 
-def _span(values: FloatArray) -> tuple[float, float] | None:
-    """A lane's (min, max) over its finite values, None when it has none."""
+def _span(values: FloatArray, low: FloatArray | None = None) -> tuple[float, float] | None:
+    """A lane's (min, max) over its finite values (and its bin minimums when it has them), None
+    when it has none."""
     finite = values[np.isfinite(values)]
     if len(finite) == 0:
         return None
-    return float(finite.min()), float(finite.max())
+    lo, hi = float(finite.min()), float(finite.max())
+    if low is not None and np.isfinite(low).any():
+        lo = min(lo, float(np.nanmin(low)))
+    return lo, hi
 
 
 def _y(v: float, lo: float, hi: float, y0: float) -> float:
@@ -118,9 +129,11 @@ def _y(v: float, lo: float, hi: float, y0: float) -> float:
     return y0 + LANE_H - 4 - (v - lo) / span * (LANE_H - 8)
 
 
-def _path(values: FloatArray, step: float, duration: float, y0: float) -> str:
-    """SVG path for a lane: scaled to the lane's own range, gaps (NaN) break the line."""
-    span = _span(values)
+def _path(values: FloatArray, step: float, duration: float, y0: float,
+          span: tuple[float, float] | None = None) -> str:
+    """SVG path for a lane: scaled to `span` (default the lane's own range), gaps (NaN) break the
+    line."""
+    span = span or _span(values)
     if span is None:
         return ""
     lo, hi = span
@@ -136,6 +149,28 @@ def _path(values: FloatArray, step: float, duration: float, y0: float) -> str:
     return " ".join(parts)
 
 
+def _band(low: FloatArray, high: FloatArray, step: float, duration: float, y0: float,
+          span: tuple[float, float]) -> str:
+    """SVG path filling between each bin's min and max: one closed shape per run of finite bins,
+    along the maxima and back along the minima."""
+    lo, hi = span
+    ok = np.isfinite(low) & np.isfinite(high)
+    parts: list[str] = []
+    i, n = 0, len(high)
+    while i < n:
+        if not ok[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and ok[j]:
+            j += 1
+        top = [f"{_x(k * step, duration):.1f},{_y(float(high[k]), lo, hi, y0):.1f}" for k in range(i, j)]
+        bottom = [f"{_x(k * step, duration):.1f},{_y(float(low[k]), lo, hi, y0):.1f}" for k in range(j - 1, i - 1, -1)]
+        parts.append("M" + " L".join(top + bottom) + " Z")
+        i = j
+    return " ".join(parts)
+
+
 def _value(v: float) -> str:
     """A lane's min or max for its label: 3 significant digits (whole numbers from 100 up, never
     1e+03), no -0."""
@@ -143,10 +178,10 @@ def _value(v: float) -> str:
     return "0" if text in ("-0", "0") else text
 
 
-def _scale(values: FloatArray, y0: float, zero_line: bool) -> list[str]:
+def _scale(values: FloatArray, y0: float, zero_line: bool, low: FloatArray | None = None) -> list[str]:
     """SVG for a lane's scale: its max next to the top of the plot and its min next to the bottom,
     and for z-scores a faint line at 0 (the video's average) when 0 is inside the range."""
-    span = _span(values)
+    span = _span(values, low)
     if span is None:
         return []
     lo, hi = span
@@ -220,9 +255,9 @@ def timeline(sig: Signals, opt: Options, cands: Sequence[Clip]) -> Timeline:
     rows = lanes(sig, cands)
     dead = dead_spans(sig, opt, rows[0].values)
     for lane in rows:
-        values = downsample(lane.values)
+        low, values = bin_range(lane.values)
         step = lane.hop * len(lane.values) / len(values) if len(values) else lane.hop
-        binned.append(Lane(lane.name, values, step, lane.note))
+        binned.append(Lane(lane.name, values, step, lane.note, low if len(values) < len(lane.values) else None))
     settings = (f"{opt.count} clips, {opt.min_len:g}-{opt.max_len:g}s, "
                 f"at least {opt.min_gap:g}s apart, {_clock(sig.duration)} of video")
     return Timeline(sig.duration, tuple(binned), tuple(sig.cuts), tuple(sig.keywords), settings, dead)
@@ -232,9 +267,10 @@ def save_timeline(tl: Timeline, path: Path) -> None:
     def finite(values: FloatArray) -> list[float | None]:  # JSON has no NaN
         return [float(v) if math.isfinite(float(v)) else None for v in values]
 
-    data = {"version": 1, "duration": tl.duration, "settings": tl.settings, "cuts": list(tl.cuts),
+    data = {"version": 2, "duration": tl.duration, "settings": tl.settings, "cuts": list(tl.cuts),
             "keywords": [[t, p] for t, p in tl.keywords], "dead": [[a, b] for a, b in tl.dead],
-            "lanes": [{"name": ln.name, "hop": ln.hop, "note": ln.note, "values": finite(ln.values)}
+            "lanes": [{"name": ln.name, "hop": ln.hop, "note": ln.note, "values": finite(ln.values),
+                       "low": None if ln.low is None else finite(ln.low)}
                       for ln in tl.lanes]}
     path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
 
@@ -243,10 +279,17 @@ def load_timeline(path: Path) -> Timeline:
     """Raises OSError if the file can't be read and ValueError if it isn't a saved Timeline."""
     try:
         data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("version") != 1:
+        if data.get("version") not in (1, 2):
             raise ValueError(f"unknown version {data.get('version')!r}")
-        rows = tuple(Lane(str(ln["name"]), np.array([np.nan if v is None else float(v) for v in ln["values"]]),
-                          float(ln["hop"]), str(ln["note"])) for ln in data["lanes"])
+
+        def floats(values: list[float | None]) -> FloatArray:
+            return np.array([np.nan if v is None else float(v) for v in values])
+
+        # version 1 has no "low": those lanes are drawn as a line only, like they were
+        rows = tuple(Lane(str(ln["name"]), floats(ln["values"]), float(ln["hop"]), str(ln["note"]),
+                          None if ln.get("low") is None else floats(ln["low"])) for ln in data["lanes"])
+        if any(ln.low is not None and len(ln.low) != len(ln.values) for ln in rows):
+            raise ValueError("a lane's low and values differ in length")
         # "dead" came after version 1 shipped, older files have none
         dead = tuple((float(a), float(b)) for a, b in data.get("dead", []))
         return Timeline(float(data["duration"]), rows, tuple(float(t) for t in data["cuts"]),
@@ -297,10 +340,15 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
         svg.append(f'<text class="num" x="{(x0 + x1) / 2:.1f}" y="{height - 34}">{n}</text>')
     for i, lane in enumerate(rows):
         y0 = i * (LANE_H + GAP)
-        svg.extend(_scale(lane.values, y0, lane.name in ZSCORE_LANES))
-        d = _path(lane.values, lane.hop, duration, y0)
-        if d:
-            svg.append(f'<path class="line l{i}" d="{d}"/>')
+        svg.extend(_scale(lane.values, y0, lane.name in ZSCORE_LANES, lane.low))
+        span = _span(lane.values, lane.low)
+        if span is None:
+            continue
+        if lane.low is not None:
+            band = _band(lane.low, lane.values, lane.hop, duration, y0, span)
+            if band:
+                svg.append(f'<path class="band b{i}" d="{band}"/>')
+        svg.append(f'<path class="line l{i}" d="{_path(lane.values, lane.hop, duration, y0, span)}"/>')
     y0 = len(rows) * (LANE_H + GAP)
     for t in tl.cuts:
         x = _x(t, duration)
@@ -361,6 +409,8 @@ svg {{ width: 100%; height: auto; display: block; }}
 .line {{ fill: none; stroke-width: 1.2; }}
 .l0 {{ stroke: var(--l0); stroke-width: 1.6; }} .l1 {{ stroke: var(--l1); }}
 .l2 {{ stroke: var(--l2); }} .l3 {{ stroke: var(--l3); }}
+.band {{ stroke: none; opacity: .3; }}
+.b0 {{ fill: var(--l0); }} .b1 {{ fill: var(--l1); }} .b2 {{ fill: var(--l2); }} .b3 {{ fill: var(--l3); }}
 .cut {{ stroke: var(--cut); stroke-width: 1; }}
 .kw {{ stroke: var(--kw); stroke-width: 2; }}
 .dead {{ fill: url(#dead); }}

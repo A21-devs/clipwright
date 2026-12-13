@@ -16,6 +16,7 @@ New:
 - A release workflow that publishes to PyPI with trusted publishing (#157)
 
 Changed:
+- On long videos the `--explain` lanes show a band between each bin's lowest and highest value under the line, so a pause or a still moment shorter than a bin (7.2s on a 3 hour video) shows, and each lane's printed minimum is the real one. `_explain.json` is version 2 with the bin minimums, and version 1 files still load (#218)
 - `--jumpcut` finds pauses over steady background noise (#146), and picks clips by their length after the pauses are cut, from pauses found once for the whole video during analysis (#223, #224). A clip that still comes out under `--min` is lengthened afterwards (#147)
 - `--layout follow` reframes on the source's scene cuts instead of panning across them (#149, #150), and `--layout speaker` cuts with the source's camera cuts (#151)
 - Covers are rendered from the source with the clip's layout, so they don't carry the burned-in caption (#105, #106, #107), and `--hook` draws the title on the cover too (#173)
