@@ -215,7 +215,12 @@ def test_refine_all_reports_each_failed_run(monkeypatch: pytest.MonkeyPatch):
 
     def run(cmd: list[str], *_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 1 if len(calls) == 1 else 0, "", "")
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+        # one frame inside 40.0's window (its input starts at 39.8), with a low score
+        log = ("[metadata@g0 @ 0x1] frame:0 pts:3 pts_time:0.1\n"
+               "[metadata@g0 @ 0x1] lavfi.scene_score=0.01\n")
+        return subprocess.CompletedProcess(cmd, 0, "", log)
 
     monkeypatch.setattr(scenes, "require", lambda name: name)
     monkeypatch.setattr(scenes.subprocess, "run", run)
@@ -226,6 +231,26 @@ def test_refine_all_reports_each_failed_run(monkeypatch: pytest.MonkeyPatch):
     assert failed == [3]  # 1.0 and 1.1 share an input, 20.0 has its own, 40.0 went in the run that worked
     assert got == [1.0, 1.1, 20.0, 40.0]  # nothing scored, so unchanged either way
     assert scenes.refine_all(Path("x.mp4"), 0, [1.0], 30.0) == [1.0]  # no on_fail is fine
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_truncated_file_counts_as_a_failed_refine(tmp_path: Path):
+    # a recording that stopped mid-write: ffmpeg exits 0 but nothing decodes after the break
+    full = tmp_path / "full.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=12",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-movflags", "+faststart", str(full)],
+                   check=True)
+    data = full.read_bytes()
+    src = tmp_path / "truncated.mp4"
+    src.write_bytes(data[:int(len(data) * 4.0 / 12)])  # the last frame is at about 3.9s
+    failed: list[int] = []
+    assert scenes.refine_all(src, 0, [2.0, 5.0, 9.0], 30.0, on_fail=failed.append) == [2.0, 5.0, 9.0]
+    assert failed == [2]  # 2.0 decoded (a fade, no cut there), 5.0 and 9.0 didn't
+    # a window that decoded but has no cut isn't a failure
+    failed.clear()
+    scenes.refine_all(full, 0, [5.0], 30.0, on_fail=failed.append)
+    assert failed == []
 
 
 @pytest.mark.ffmpeg
