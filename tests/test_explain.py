@@ -7,6 +7,7 @@ import pytest
 
 from clipwright.explain import (
     best_start_scores,
+    bin_range,
     build_html,
     downsample,
     lanes,
@@ -262,3 +263,93 @@ def test_dead_spans_close_small_gaps_but_never_over_a_scored_second():
     assert any(b == 1000 for a, b in spans) and any(a == 1001 for a, b in spans)
     # the few live seconds before the word have no score either and are under one unit: closed
     assert not any(3990 < b < 4001 for a, b in spans)
+
+
+def test_bin_range_keeps_dips_as_well_as_peaks():
+    v = np.zeros(10_000)
+    v[5_001] = 7.0
+    v[2_000:2_003] = -4.0
+    v[9_050:9_150] = np.nan  # half of bin 90 and half of 91
+    low, high = bin_range(v, 100)
+    assert len(low) == len(high) == 100
+    assert np.nanmax(high) == 7.0 and np.nanmin(low) == -4.0
+    assert np.isfinite(low[90:92]).all() and np.isfinite(high[90:92]).all()  # part-NaN bins keep their numbers
+    assert np.isnan(bin_range(np.full(400, np.nan), 100)[0]).all()
+    short = np.arange(5.0)
+    assert bin_range(short, 100) == (short, short)
+    # the same maxima as the old loop over bins
+    rng = np.random.default_rng(0)
+    r = rng.normal(size=7_777)
+    r[rng.integers(0, 7_777, 300)] = np.nan
+    edges = np.linspace(0, len(r), 1501).astype(int)
+    old = [np.nanmax(r[a:b]) if not np.all(np.isnan(r[a:b])) else np.nan
+           for a, b in zip(edges, edges[1:], strict=False)]
+    np.testing.assert_array_equal(downsample(r), np.array(old))
+
+
+def _three_hours_with_dips() -> Signals:
+    n = 3 * 3600 * 2  # 0.5s hops, so a bin is 7.2s
+    loud = np.full(n, 1.0)
+    loud[2 * 3000:2 * 3005] = -4.0   # 5s silence at 50:00
+    loud[2 * 6000:2 * 6020] = -4.0   # 20s silence at 1:40:00
+    return Signals(0.5, loud)
+
+
+def test_a_short_dip_on_a_long_video_shows_in_the_lane():
+    sig = _three_hours_with_dips()
+    opt = Options(count=2)
+    tl = timeline(sig, opt, candidates(sig, opt))
+    loud = next(ln for ln in tl.lanes if ln.name == "loudness")
+    assert loud.low is not None and len(loud.low) == len(loud.values) == 1500
+    at = int(3002 / loud.hop)  # the bin with the 5s silence
+    assert loud.low[at] == -4.0 and loud.values[at] == 1.0
+    assert loud.values[int(6010 / loud.hop)] == -4.0  # the 20s one covers whole bins, so it was always there
+    html = page(tl, [], "vod.mp4")
+    i = list(tl.lanes).index(loud)
+    assert f'class="band b{i}"' in html
+    # the lane's printed min is the real one, not the minimum of the bin maxima
+    assert re.search(r'class="scale"[^>]*>-4</text>', html)
+
+
+def test_short_lanes_have_no_band():
+    sig = signals()  # 1200 hops, under MAX_POINTS
+    opt = Options(count=1, min_len=20, max_len=40)
+    tl = timeline(sig, opt, candidates(sig, opt))
+    assert all(ln.low is None for ln in tl.lanes)
+    assert 'class="band' not in page(tl, [], "x.mp4")
+
+
+def test_a_saved_band_round_trips_and_an_old_timeline_still_loads(tmp_path):
+    import json
+
+    sig = _three_hours_with_dips()
+    opt = Options(count=2)
+    cands = candidates(sig, opt)
+    tl = timeline(sig, opt, cands)
+    path = tmp_path / "v_explain.json"
+    save_timeline(tl, path)
+    loaded = load_timeline(path)
+    for a, b in zip(loaded.lanes, tl.lanes, strict=True):
+        assert (a.low is None) == (b.low is None)
+        if a.low is not None and b.low is not None:
+            np.testing.assert_array_equal(a.low, b.low)
+    assert page(loaded, [], "v.mp4") == page(tl, [], "v.mp4")
+    # a version 1 file from before the bands: no "low", drawn as a line only
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["version"] = 1
+    for lane in data["lanes"]:
+        del lane["low"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    old = load_timeline(path)
+    assert all(ln.low is None for ln in old.lanes)
+    assert 'class="band' not in page(old, [], "v.mp4") and 'class="line l0"' in page(old, [], "v.mp4")
+    # a low that doesn't match its values is a broken file
+    data["version"] = 2
+    data["lanes"][0]["low"] = [1.0]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_timeline(path)
+    data["version"] = 3
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown version"):
+        load_timeline(path)
