@@ -17,6 +17,7 @@ New:
 
 Changed:
 - `clipwright serve` and `clipwright watch` build their options with `build_serve_parser()` and `build_watch_parser()`, so the coming terminal menu (#222) can read every flag from the parsers. Groundwork in `clipwright.menu`: each flag as a setting with its label, group, choices and default, and back to the shortest argv (#269)
+- When the best clip sits in the middle of a short video and blocks the room for `-n` clips, the picker now finds the most clips that fit instead of stopping short (a 39s narrated video with `-n 2 --min 15 --max 25` gives 2 clips, not 1). Runs where the best-first pick already makes `-n` are unchanged (#209)
 - On long videos the `--explain` lanes show a band between each bin's lowest and highest value under the line, so a pause or a still moment shorter than a bin (7.2s on a 3 hour video) shows, and each lane's printed minimum is the real one. `_explain.json` is version 2 with the bin minimums, and version 1 files still load (#218)
 - `--jumpcut` finds pauses over steady background noise (#146), and picks clips by their length after the pauses are cut, from pauses found once for the whole video during analysis (#223, #224). A clip that still comes out under `--min` is lengthened afterwards (#147)
 - `--layout follow` reframes on the source's scene cuts instead of panning across them (#149, #150), and `--layout speaker` cuts with the source's camera cuts (#151)
