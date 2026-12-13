@@ -9,6 +9,8 @@ This module is that model. The screens that show it come separately (#270).
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -122,9 +124,22 @@ def to_argv(positional: Sequence[str], settings: Sequence[Setting], values: dict
         if s.kind == "flag":
             if v:
                 argv.append(s.flag)
-        elif s.default is None or str(v) != str(s.default):
+        elif not _is_default(s, v):
             argv += [s.flag, str(v)]
     return argv
+
+
+def _is_default(s: Setting, value: Any) -> bool:
+    """Whether a value means the same as the setting's default, as the parser would read it
+    (`10` and `10.0` for a float option)."""
+    if s.default is None:
+        return False
+    if s.convert is not None:
+        try:
+            return bool(s.convert(str(value)) == s.default)
+        except (TypeError, ValueError):
+            return False  # left in, so the parser says what's wrong with it
+    return str(value) == str(s.default)
 
 
 def shown(s: Setting, values: dict[str, Any]) -> str:
@@ -168,8 +183,13 @@ def why_not(s: Setting, choice: str) -> str:
 def check(argv: list[str]) -> str | None:
     """Runs the checks the command does before it starts, so a bad combination (like --copy with
     captions off) shows up in the menu instead of after it's gone."""
+    # argparse prints its usage block and the error to stderr before it exits, which would land
+    # on top of the menu. Keep it, and hand back just the reason
+    err = io.StringIO()
     try:
-        ns = cli.build_parser().parse_args(argv)
+        with contextlib.redirect_stderr(err):
+            ns = cli.build_parser().parse_args(argv)
     except SystemExit:
-        return "those settings don't parse, reset them and try again"
+        lines = [ln for ln in err.getvalue().splitlines() if ": error: " in ln]
+        return lines[-1].split(": error: ", 1)[1] if lines else "those settings don't parse"
     return cli.check_job_args(ns)

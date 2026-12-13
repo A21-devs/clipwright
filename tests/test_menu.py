@@ -56,6 +56,13 @@ def test_values_equal_to_the_default_are_left_out() -> None:
     settings = menu.settings_of(cli.build_parser())
     argv = menu.to_argv(["a.mp4"], settings, {"layout": "blur", "count": "6", "hook": False, "jumpcut": True})
     assert argv == ["a.mp4", "--jumpcut"]
+    # the same number written another way is still the default
+    watch = menu.settings_of(cli.build_watch_parser())
+    assert menu.to_argv(["rec"], watch, {"settle": "10", "interval": "2.00", "count": "06"}) == ["rec"]
+    assert menu.to_argv(["rec"], watch, {"settle": "4"}) == ["rec", "--settle", "4"]
+    assert menu.to_argv(["a.mp4"], settings, {"downloads": "."}) == ["a.mp4"]
+    # a value that doesn't convert stays, for the parser to complain about
+    assert menu.to_argv(["a.mp4"], settings, {"count": "lots"}) == ["a.mp4", "--count", "lots"]
 
 
 def _sample(s: menu.Setting) -> object:
@@ -103,8 +110,14 @@ def test_unset_options_say_what_happens() -> None:
 def test_check_catches_bad_combinations_before_the_run() -> None:
     assert menu.check(["a.mp4", "--copy", "ollama", "--no-captions"]) is not None
     assert menu.check(["a.mp4", "--min", "50", "--max", "20"]) is not None
-    assert menu.check(["a.mp4", "--count", "lots"]) is not None  # doesn't parse
     assert menu.check(["a.mp4"]) is None
+
+
+def test_check_gives_the_parse_error_without_printing_usage(capsys: pytest.CaptureFixture[str]) -> None:
+    assert menu.check(["a.mp4", "--count", "lots"]) == "argument -n/--count: invalid int value: 'lots'"
+    assert menu.check(["a.mp4", "--layout", "sideways"]).startswith("argument --layout: invalid choice")
+    out, err = capsys.readouterr()
+    assert out == "" and err == ""  # nothing over the menu
 
 
 def test_speaker_layout_says_why_it_cant_be_used(monkeypatch: pytest.MonkeyPatch) -> None:
