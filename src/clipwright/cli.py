@@ -288,7 +288,13 @@ def watch_main(argv: list[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    # `serve`, `watch` and `mcp` are subcommands, everything else is the original
+    # no arguments in a terminal: the menu instead of a usage error. Pipes, CI and agents still
+    # get the error, since nobody is there to answer it.
+    if argv == ["menu"] or (not argv and sys.stdin.isatty() and sys.stdout.isatty()):
+        from .menu import run_menu  # keeps the menu out of the normal CLI path
+
+        return run_menu()
+    # `menu`, `serve`, `watch` and `mcp` are subcommands, everything else is the original
     # `clipwright video.mp4 ...` form. A video literally named "serve" can still be passed as ./serve.
     if argv[:1] == ["serve"]:
         return serve_main(argv[1:])

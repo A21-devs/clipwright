@@ -5,6 +5,7 @@
 New PRs add their user-facing change here, under New, Changed or Fixed.
 
 New:
+- `clipwright` with no arguments in a terminal (or `clipwright menu`) opens a menu: make clips, watch a folder, the review page, the MCP setup and the help, with every flag as a setting, the command line shown before it runs, and the last settings remembered. Arrow keys or numbers, and Ctrl+C backs out without a traceback (#270, #222)
 - `--explain` writes `<video>_explain.html` next to the clips: loudness, motion, speech and scene cuts on one timeline with the picked clips shaded (#139, #140). Each lane shows its min and max, and the z-score lanes a line at 0 (#214). Re-timing a clip redraws it (#202, #203). Stretches where no clip starts because nothing happens are hatched in the score lane with the reason, instead of just leaving a gap (#207)
 - `--explain` from the review page ("Explain the picks", and a "why these clips" link on the run) and the MCP `make_clips` tool, whose result has the report's path (#212, #213, #215)
 - The MCP `make_clips` and `rerender_clip` tools describe each argument and the values it takes, built from the same lists the CLI uses (#200)

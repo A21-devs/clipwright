@@ -59,6 +59,35 @@ analysis done in 71.4s (412 cuts, 18233 words)
 ...
 ```
 
+## Not sure where to start? Run it with no arguments
+
+`clipwright` on its own (or `clipwright menu`) opens a menu in the terminal: make clips, watch a folder, open the review page, connect an AI agent, or read the help. Pick a video (type or paste a path, drag a file onto the window, pick a recent one, or browse), change any setting, and start. Every setting is one of the flags below with the same values, and the command line it's about to run is shown under Start, so you learn the flags as you go.
+
+```
+clipwright 0.3.0  Make clips
+
+>  1  Start
+   2  Video              D:\Videos\stream.mp4
+
+Clips
+   3  Number of clips    3
+   4  Platform           none
+   5  Shortest clip (s)  auto
+   6  Longest clip (s)   auto
+   7  Keywords           none
+
+Look
+   8  Layout             follow
+   9  Frame              auto
+  ...
+
+Runs:  clipwright stream.mp4 --count 3 --layout follow --hook
+
+Up/Down move   Enter choose   Esc back   Ctrl+C quit
+```
+
+Arrow keys and Enter, or the number keys. Esc goes back and Ctrl+C quits from anywhere (during a run it stops the run and comes back to the menu). Without arrow keys (`NO_COLOR`, `TERM=dumb`) it asks for numbers instead. Your last settings and videos are kept in `clipwright/menu.json` in your config folder (`%APPDATA%` on Windows, `~/.config` elsewhere). Piped input, CI and agents get the usual usage error, since nobody is there to answer a menu.
+
 ## How it picks clips
 
 Everything is on a 0.5 second timeline:
