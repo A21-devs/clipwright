@@ -477,3 +477,23 @@ def test_the_saved_timeline_keeps_the_pauses(tmp_path):
     path.write_text(json.dumps(data), encoding="utf-8")
     old = load_timeline(path)
     assert old.pauses == () and 'class="pause"' not in page(old, picked, "talk.mp4")
+
+
+def test_short_spread_out_pauses_still_show_on_a_long_video():
+    """#231 review: 0.5s every 13s is 4% of each bin on a 3 hour video, which rounded to nothing."""
+    duration = 3 * 3600.0
+    pauses = tuple((float(t), t + 0.5) for t in np.arange(5.0, duration - 1, 13.0))
+    sig = Signals(0.5, np.random.default_rng(3).normal(size=int(duration / 0.5)), pauses=pauses)
+    opt = Options(count=2)
+    tl = timeline(sig, opt, candidates(sig, opt))
+    html_page = page(tl, [], "vod.mp4")
+    opacities = [float(v) for v in re.findall(r'class="pause"[^>]*fill-opacity="([^"]*)"', html_page)]
+    assert opacities and set(opacities) == {0.1}
+    assert "(6:56 in all)" in html_page  # 831 pauses, 415.5s
+
+
+def test_a_pause_past_the_last_hop_doesnt_lower_the_total():
+    sig = Signals(0.5, np.random.default_rng(4).normal(size=359), pauses=((50.0, 52.0), (179.8, 180.3)))
+    opt = Options(count=1)
+    assert sig.duration == 179.5  # the pauses were found over the probed 180.3s
+    assert timeline(sig, opt, candidates(sig, opt)).paused == pytest.approx(2.0)

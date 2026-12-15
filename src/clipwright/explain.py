@@ -291,7 +291,7 @@ def timeline(sig: Signals, opt: Options, cands: Sequence[Clip]) -> Timeline:
                 f"at least {opt.min_gap:g}s apart, {_clock(sig.duration)} of video")
     if sig.pauses is not None:
         settings += ", --jumpcut"
-    paused = sum(min(b, sig.duration) - a for a, b in sig.pauses or ())
+    paused = sum(max(0.0, min(b, sig.duration) - a) for a, b in sig.pauses or ())
     return Timeline(sig.duration, tuple(binned), tuple(sig.cuts), tuple(sig.keywords), settings, dead,
                     pause_share(sig.pauses, sig.duration), round(paused, 2))
 
@@ -426,10 +426,11 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
 
 
 def _pause_rects(share: Sequence[float], duration: float, y0: float) -> list[str]:
-    """One rect per run of bins with the same pause share (to the nearest 10%), shaded by it."""
+    """One rect per run of bins with the same pause share (to the nearest 10%, and at least 10%
+    where there's any pause, so short pauses spread over a long video still show), shaded by it."""
     out: list[str] = []
     step = duration / len(share) if share else 0.0
-    levels = [round(v * 10) / 10 for v in share]
+    levels = [max(0.1, round(v * 10) / 10) if v > 0 else 0.0 for v in share]
     i, n = 0, len(levels)
     while i < n:
         j = i + 1
