@@ -64,7 +64,7 @@ def test_mcp_rerender_waits_for_the_page(tmp_path: Path, monkeypatch: pytest.Mon
         data["clips"][0].update(start=2.0, end=8.0)  # the trim it finishes
         m.write_text(json.dumps(data), encoding="utf-8")
     t.join(5)
-    assert notes == ["waiting for another edit of this run to finish", "done"]
+    assert notes == ["waiting for another run or edit of this folder to finish", "done"]
     assert calls == [(2.0, 8.0, "crop")]  # read after the wait, so the trim isn't undone
     assert not mcp_server._RUN_LOCK.locked()
 
@@ -215,3 +215,52 @@ def test_an_edit_that_starts_during_a_run_waits_for_its_manifest(tmp_path: Path,
     # the edit landed in the new run's manifest instead of being overwritten by it
     assert [(c["file"], c.get("layout")) for c in clips] == [("v_clip01.mp4", "crop")]
     assert not (out / pipeline.EDIT_LOCK).exists()
+
+
+def test_mcp_make_clips_says_when_it_waits_for_a_rerender(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from clipwright.segment import Clip, Signals
+
+    out = tmp_path / "run"
+    m = _manifest(out)  # the run the review page is re-rendering a clip of
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"stand-in, probe and analyze are faked")
+    info = type("I", (), {"path": video, "duration": 90.0, "width": 1, "height": 1, "fps": 30.0})()
+    monkeypatch.setattr(pipeline, "probe", lambda p: info)
+    monkeypatch.setattr(pipeline, "analyze", lambda *a: (Signals(hop=0.5, loudness=np.zeros(180)), []))
+    monkeypatch.setattr(pipeline.segment, "candidates", lambda *a: [Clip(10.0, 25.0, 1.0, ())])
+    rendered: list[str] = []
+
+    def render(info: object, words: object, start: float, end: float, out_dir: Path, base: str, *a: object,
+               **k: object) -> pipeline.Rendered:
+        (out_dir / f"{base}.tmp.mp4").write_bytes(b"new run")
+        rendered.append(base)
+        return pipeline.Rendered(f"{base}.tmp.mp4", None, None, None, 15.0)
+
+    monkeypatch.setattr(pipeline, "_render_one", render)
+    notes: list[str] = []
+    failed: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            mcp_server.make_clips(str(video), count=1, captions=False, out=str(out),
+                                  report=lambda _f, msg: notes.append(msg))
+        except BaseException as e:  # checked after the join, a thread can't fail the test itself
+            failed.append(e)
+
+    waiting = "waiting for another clipwright process writing to run to finish (a run or a re-render)"
+    with pipeline.editing(m):  # a re-render of one of its clips in the middle of its encode
+        t = threading.Thread(target=call)
+        t.start()
+        deadline = time.monotonic() + 10
+        while waiting not in notes:
+            assert time.monotonic() < deadline and t.is_alive(), (notes, failed)
+            time.sleep(0.02)
+        assert rendered == []
+    t.join(10)
+    assert not t.is_alive() and failed == []
+    assert rendered == ["v_clip01"]
+    assert notes.count(waiting) == 1
+    # sent before the render's progress, which is where the call sat silently before, and the
+    # cancel checks while it waits don't follow it with a "render 0%"
+    assert "render 0%" not in notes[notes.index(waiting):]
+    assert not mcp_server._RUN_LOCK.locked()

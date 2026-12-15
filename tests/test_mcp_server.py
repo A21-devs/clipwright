@@ -7,7 +7,7 @@ import pytest
 from conftest import make_video
 
 from clipwright import download, pipeline
-from clipwright.mcp_server import LINK_SPAN, RunProgress, ToolError, list_clips, make_clips, rerender_clip
+from clipwright.mcp_server import LINK_SPAN, STAGE_SPAN, RunProgress, ToolError, list_clips, make_clips, rerender_clip
 
 
 def _manifest(folder: Path) -> Path:
@@ -94,7 +94,8 @@ def test_parallel_calls_run_one_at_a_time(tmp_path: Path, monkeypatch: pytest.Mo
     active, peak = [0], [0]
     count = threading.Lock()
 
-    def fake_run(job: pipeline.Job, log: pipeline.Log = print, progress: pipeline.Progress = print) -> Path:
+    def fake_run(job: pipeline.Job, log: pipeline.Log = print, progress: pipeline.Progress = print,
+                 note: pipeline.Log | None = None) -> Path:
         with count:
             active[0] += 1
             peak[0] = max(peak[0], active[0])
@@ -140,7 +141,8 @@ def _fake_run(tmp_path: Path, delay: float = 0.0):
     import time
 
     def fake_run(job: pipeline.Job, log: pipeline.Log = print,
-                 progress: pipeline.Progress = lambda s, f: None) -> Path:
+                 progress: pipeline.Progress = lambda s, f: None,
+                 note: pipeline.Log | None = None) -> Path:
         for stage in ("audio", "scenes", "render"):
             progress(stage, 0.0)
             time.sleep(delay)
@@ -225,6 +227,21 @@ def test_note_stays_above_the_last_step():
     assert len(sent) == 6
 
 
+def test_a_wait_checking_for_cancellation_doesnt_replace_its_note():
+    sent: list[str] = []
+    checks: list[int] = []
+    progress = RunProgress(lambda f, m: sent.append(m), STAGE_SPAN, check=lambda: checks.append(1))
+    progress("scenes", 1.0)
+    progress.note("waiting for a re-render")
+    for _ in range(3):  # pipeline.run polling the folder lock with progress("render", 0.0)
+        progress("render", 0.0)
+    assert sent[-1] == "waiting for a re-render" and len(checks) == 4
+    progress("render", 0.5)  # the encode is moving, that replaces it
+    progress("render", 0.0)  # a later 0% (the next clip, a new stage) is sent as usual again
+    progress("done", 1.0)
+    assert sent[-3:] == ["waiting for a re-render", "render 50%", "done"]
+
+
 def _fake_download(tmp_path: Path, calls: list[dict], srt: bool = True):
     def fake(url: str, folder: Path, log=print, on_progress=None, subtitles=None, **_k) -> Path:
         calls.append({"url": url, "folder": folder, "subtitles": subtitles})
@@ -249,7 +266,8 @@ def test_make_clips_downloads_a_link_first(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(download, "download", _fake_download(tmp_path, calls))
     fake_run = _fake_run(tmp_path)
 
-    def run(job: pipeline.Job, log: pipeline.Log = print, progress: pipeline.Progress = lambda s, f: None) -> Path:
+    def run(job: pipeline.Job, log: pipeline.Log = print, progress: pipeline.Progress = lambda s, f: None,
+            note: pipeline.Log | None = None) -> Path:
         jobs.append(job)
         return fake_run(job, log, progress)
 
@@ -275,7 +293,7 @@ def test_link_without_captions_skips_subtitles_and_keeps_out(tmp_path: Path, mon
     monkeypatch.setattr(download, "available", lambda: True)
     monkeypatch.setattr(download, "download", _fake_download(tmp_path, calls))
     fake_run = _fake_run(tmp_path)
-    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None: jobs.append(job) or fake_run(job))
+    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None, **_k: jobs.append(job) or fake_run(job))
     monkeypatch.setattr("clipwright.mcp_server.DEFAULT_DOWNLOADS", tmp_path / "default")
     make_clips("https://www.twitch.tv/videos/1", captions=False, out=str(tmp_path / "mine"))
     assert calls[0]["subtitles"] is None and calls[0]["folder"] == tmp_path / "default"
@@ -431,7 +449,7 @@ def test_make_clips_passes_cache_through(tmp_path: Path, monkeypatch: pytest.Mon
     video.write_bytes(b"stand-in")
     jobs: list[pipeline.Job] = []
     fake_run = _fake_run(tmp_path)
-    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None: jobs.append(job) or fake_run(job))
+    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None, **_k: jobs.append(job) or fake_run(job))
     make_clips(str(video))
     make_clips(str(video), cache=False)
     assert [j.cache for j in jobs] == [True, False]
@@ -453,7 +471,7 @@ def test_make_clips_passes_keywords(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     video.write_bytes(b"stand-in")
     jobs: list[pipeline.Job] = []
     fake_run = _fake_run(tmp_path)
-    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None: jobs.append(job) or fake_run(job))
+    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None, **_k: jobs.append(job) or fake_run(job))
     make_clips(str(video), keywords="clutch, No way")
     assert jobs[0].keywords == ["clutch", "no way"]
     with pytest.raises(ToolError, match="captions"):
@@ -478,7 +496,8 @@ def test_cancelled_call_stops_the_run_and_frees_the_lock(tmp_path: Path, monkeyp
     finished = _fake_run(tmp_path)
 
     def slow_then_fast(job: pipeline.Job, log: pipeline.Log = print,
-                       progress: pipeline.Progress = lambda s, f: None) -> Path:
+                       progress: pipeline.Progress = lambda s, f: None,
+                       note: pipeline.Log | None = None) -> Path:
         if steps:  # the second call: a quick run
             return finished(job, log, progress)
         for i in range(300):  # 3 s, checking progress the way the real stages do
@@ -563,7 +582,7 @@ def test_make_clips_passes_explain(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     video.write_bytes(b"stand-in")
     jobs: list[pipeline.Job] = []
     fake_run = _fake_run(tmp_path)
-    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None: jobs.append(job) or fake_run(job))
+    monkeypatch.setattr(pipeline, "run", lambda job, log=print, progress=None, **_k: jobs.append(job) or fake_run(job))
     make_clips(str(video))
     make_clips(str(video), explain=True)
     assert [j.explain for j in jobs] == [False, True]

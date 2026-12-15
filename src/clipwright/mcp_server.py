@@ -91,6 +91,9 @@ class RunProgress:
                  check: Check | None = None) -> None:
         self.report, self.spans, self.last = report, spans, -1.0
         self.check = check
+        # set by note(): the waits that send one call progress(stage, 0.0) only to check for
+        # cancellation, so those don't replace the note until the stage really moves
+        self.noted = False
 
     def __call__(self, stage: str, fraction: float) -> None:
         # every stage of the pipeline reports progress while it runs, so this is where a cancelled
@@ -98,8 +101,9 @@ class RunProgress:
         if self.check is not None:
             self.check()
         span = self.spans.get(stage)
-        if span is None:
+        if span is None or (self.noted and fraction <= 0.0):
             return
+        self.noted = False
         lo, hi = span
         overall = lo + (hi - lo) * min(max(fraction, 0.0), 1.0)
         if overall < self.last + PROGRESS_STEP and not (overall >= 1.0 > self.last):
@@ -110,6 +114,7 @@ class RunProgress:
     def note(self, message: str) -> None:
         """A message between steps, sent just above the last value so it still counts as progress."""
         self.last = max(self.last + PROGRESS_STEP / 10, 0.0)
+        self.noted = True
         self.report(self.last, message)
 
 
@@ -152,7 +157,9 @@ def make_clips(video: str, count: int = 6, platform: str | None = None, layout: 
         progress.note("waiting for another make_clips call to finish")
         _wait_for(_RUN_LOCK, check)
     try:
-        manifest = pipeline.run(job, log=log, progress=progress)
+        # a re-render of this run (the review page, rerender_clip) or a run in another process
+        # holds the folder while it writes, which can take minutes: say so, like the waits above
+        manifest = pipeline.run(job, log=log, progress=progress, note=progress.note)
     finally:
         _RUN_LOCK.release()
     result = list_clips(str(manifest))
@@ -249,7 +256,9 @@ def rerender_clip(manifest: str, n: int, start: float | None = None, end: float 
         _wait_for(_RUN_LOCK, check)
     try:
         # the review page may be editing this run too, it's another process
-        with pipeline.editing(path, on_wait=lambda: progress.note("waiting for another edit of this run to finish"),
+        # the holder can also be a whole run into this folder in another process (#233)
+        with pipeline.editing(path, on_wait=lambda: progress.note("waiting for another run or edit of this folder "
+                                                                  "to finish"),
                               check=check):
             # read again under the lock: the run (or edit) we waited for may have changed this clip
             clip = _clip(path, n)
