@@ -51,6 +51,22 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest -q
 
+  browser:
+    # the review page in headless Chromium (tests/test_page_browser.py). Linux only: the Windows
+    # test job already takes about 10 minutes, and the page's JS doesn't care about the OS
+    runs-on: ubuntu-latest
+    env:
+      # fail instead of skipping when Playwright or its browser didn't install
+      CLIPWRIGHT_BROWSER_TESTS: required
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --group ui --python 3.12
+      - run: uv run playwright install --with-deps chromium
+      - run: uv run pytest -q tests/test_page_browser.py
+
   package:
     # what the release job uploads: catches a broken build or metadata PyPI would reject before
     # a tag is pushed, and that the wheel installs on its own and keeps the review page's HTML

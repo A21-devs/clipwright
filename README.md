@@ -274,6 +274,14 @@ uv run ruff check src tests
 uv run mypy
 ```
 
+The review page's browser tests (`tests/test_page_browser.py`) need Playwright and its Chromium. Without them they're skipped:
+
+```bash
+uv sync --all-extras --group ui
+uv run playwright install chromium
+uv run pytest tests/test_page_browser.py
+```
+
 ## Credits
 
 Built by me, with help from [Claude](https://claude.ai) (Anthropic) as a coding assistant.
