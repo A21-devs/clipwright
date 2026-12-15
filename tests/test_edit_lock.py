@@ -149,18 +149,46 @@ def test_clearing_leftovers_without_a_rerender_doesnt_wait(tmp_path: Path):
     assert not (m.parent / "v_clip01.tmp.mp4").exists() and not (m.parent / pipeline.EDIT_LOCK).exists()
 
 
-def test_old_render_temp_files_are_cleared_with_the_leftovers(tmp_path: Path):
+def test_render_temp_files_are_cleared_with_the_leftovers(tmp_path: Path):
     m = _manifest(tmp_path / "run")
     old, fresh = "_clipwright_0123456789abcdef.ass", "_clipwright_cover_fedcba9876543210.ass"
-    for name in (old, fresh, "_clipwright_notakey.ass", "_clipwright_0123456789abcdef.srt"):
+    ours_not = ("_clipwright_notakey.ass", "_clipwright_0123456789abcdef.srt", "clipwright_0123456789abcdef.ass")
+    for name in (old, fresh, *ours_not):
         (m.parent / name).write_text("x")
-    hours_ago = time.time() - 2 * pipeline.RENDER_TEMP_AGE
-    for name in (old, "_clipwright_notakey.ass", "_clipwright_0123456789abcdef.srt"):
-        os.utime(m.parent / name, (hours_ago, hours_ago))
-    pipeline._clear_leftovers(m.parent, "v")
+    hours_ago = time.time() - 2 * 3600
+    os.utime(m.parent / old, (hours_ago, hours_ago))
+    # a fresh one too: every render into the folder holds the edit lock (#233), so when a run
+    # clears leftovers under it, any render temp there is a killed process's (#239)
+    with pipeline._holding_folder(m.parent, lambda _m: None):
+        pipeline._clear_leftovers(m.parent, "v")
     left = sorted(p.name for p in m.parent.iterdir())
-    # a fresh one may belong to another run encoding into a shared folder; names that aren't ours stay
-    assert left == sorted([fresh, "_clipwright_notakey.ass", "_clipwright_0123456789abcdef.srt", "manifest.json"])
+    assert left == sorted([*ours_not, "manifest.json"])
+
+
+def test_a_killed_runs_subtitle_copy_is_gone_on_the_next_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The temp names render() really uses, left by a process that died mid-encode a minute ago."""
+    from clipwright import render
+
+    out_dir = tmp_path / "run"
+    out_dir.mkdir()
+    left = [out_dir / f"_clipwright_{render._temp_key(out_dir / 'v_clip01.tmp.mp4')}.ass",
+            out_dir / f"_clipwright_cover_{render._temp_key(out_dir / 'v_clip01.tmp.jpg')}.ass"]
+    for f in left:
+        f.write_text("[Script Info]")
+    from clipwright.segment import Options, Signals
+
+    info = type("I", (), {"path": tmp_path / "v.mp4", "duration": 120.0, "width": 1920, "height": 1080,
+                          "fps": 30.0})
+    loud = np.zeros(240)
+    loud[100:140] = 2.0
+    monkeypatch.setattr(pipeline, "probe", lambda p: info)
+    monkeypatch.setattr(pipeline, "analyze", lambda *a: (Signals(0.5, loud), []))
+    monkeypatch.setattr(pipeline, "_render_one",
+                        lambda *a, **k: pipeline.Rendered(f"{a[5]}.mp4", None, None, None, a[3] - a[2]))
+    job = pipeline.Job(source=tmp_path / "v.mp4", out_dir=out_dir, captions=False,
+                       clips=Options(count=1, min_len=20, max_len=30))
+    pipeline.run(job, log=lambda _m: None)
+    assert not any(f.exists() for f in left)
 
 
 # A clip edit in another process that starts while a run is rendering into the same folder: it
