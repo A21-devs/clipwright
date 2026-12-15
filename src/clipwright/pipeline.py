@@ -107,10 +107,15 @@ def analyze(info: MediaInfo, job: Job, log: Log,
         def on_audio(f: float) -> None:
             progress("audio", f)
 
+        pauses_key = jumpcut.track_pauses_key(job.clips.max_len)
         if saved is not None:
             log("reading audio (loudness from the analysis cache)")
             db, silent = np.asarray(saved[0], dtype=np.float64), saved[1]
-            if job.render.jumpcut and not silent:
+            cached_pauses = store.get_pauses(pauses_key) if store and job.render.jumpcut and not silent else None
+            if cached_pauses is not None:
+                log("--jumpcut pauses from the analysis cache")
+                pauses = cached_pauses
+            elif job.render.jumpcut and not silent:
                 log("reading audio for --jumpcut pauses")
                 (fine,), pcm = audio.read_curves(info.path, (jumpcut.HOP,), keep_samples=keep,
                                                  expected=info.duration, on_progress=on_audio)
@@ -141,6 +146,8 @@ def analyze(info: MediaInfo, job: Job, log: Log,
             # cut to the picture's length like the curve above. A silent track has nothing to cut:
             # plan_cuts renders a clip that's all dead air as it is.
             pauses = jumpcut.track_dead_air(fine[:int(info.duration / jumpcut.HOP)], job.clips.max_len)
+            if store:
+                store.put_pauses(pauses_key, pauses)
         if silent:
             # Roblox's recorder (and muted OBS tracks) write an audio stream of pure silence.
             # Treat it as no audio, otherwise every window ties and it just picks the start.

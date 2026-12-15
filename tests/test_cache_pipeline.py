@@ -352,3 +352,62 @@ def test_jumpcut_on_a_loudness_hit_decodes_once_for_pauses_and_whisper(video: Pa
     assert fakes.decodes == 2  # the first run, then one for the 50 ms curve that whisper reuses
     assert whisper.heard == [60 * audio.SAMPLE_RATE] and words
     assert sig.pauses is not None
+
+
+def test_second_jumpcut_run_reuses_the_pauses(video: Path, fakes: Counts):
+    from clipwright.render import RenderOptions
+
+    first = analyze(video, render=RenderOptions(jumpcut=True))
+    assert fakes.decodes == 1  # the 0.5 s and 50 ms curves come out of one decode
+    second = analyze(video, render=RenderOptions(jumpcut=True))
+    assert fakes.decodes == 1
+    assert first.pauses and second.pauses == first.pauses
+
+
+def test_jumpcut_with_another_max_finds_the_pauses_again(video: Path, fakes: Counts):
+    from clipwright.render import RenderOptions
+    from clipwright.segment import Options
+
+    analyze(video, render=RenderOptions(jumpcut=True))
+    analyze(video, render=RenderOptions(jumpcut=True), clips=Options(max_len=20.0, min_len=10.0))
+    assert fakes.decodes == 2
+    # both are kept, so going back and forth between them (two platform presets) doesn't decode
+    analyze(video, render=RenderOptions(jumpcut=True), clips=Options(max_len=20.0, min_len=10.0))
+    analyze(video, render=RenderOptions(jumpcut=True))
+    assert fakes.decodes == 2
+
+
+def test_a_cache_without_pauses_still_reuses_the_loudness(video: Path, fakes: Counts):
+    from clipwright.render import RenderOptions
+
+    first = analyze(video, render=RenderOptions(jumpcut=True))
+    # what a cache written before the pauses were saved looks like
+    saved = json.loads(cache_path(video).read_text(encoding="utf-8"))
+    del saved["pauses"]
+    cache_path(video).write_text(json.dumps(saved), encoding="utf-8")
+    second = analyze(video, render=RenderOptions(jumpcut=True))
+    assert fakes.decodes == 2
+    assert second.pauses == first.pauses
+    assert np.allclose(second.loudness, first.loudness, atol=1e-3)
+    # and they're saved again, so the run after that doesn't decode
+    analyze(video, render=RenderOptions(jumpcut=True))
+    assert fakes.decodes == 2
+
+
+def test_pauses_from_older_rules_are_found_again(video: Path, fakes: Counts, monkeypatch: pytest.MonkeyPatch):
+    from clipwright import jumpcut
+    from clipwright.render import RenderOptions
+
+    analyze(video, render=RenderOptions(jumpcut=True))
+    monkeypatch.setattr(jumpcut, "REVISION", jumpcut.REVISION + 1)
+    analyze(video, render=RenderOptions(jumpcut=True))
+    assert fakes.decodes == 2
+
+
+def test_no_jumpcut_run_leaves_the_pauses_alone(video: Path, fakes: Counts):
+    from clipwright.render import RenderOptions
+
+    analyze(video, render=RenderOptions(jumpcut=True))
+    analyze(video)
+    assert fakes.decodes == 1
+    assert "pauses" in json.loads(cache_path(video).read_text(encoding="utf-8"))

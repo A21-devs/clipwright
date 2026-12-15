@@ -30,6 +30,9 @@ MIN_SPLIT_DB = 8.0   # speech needs to stand this far over the floor before the 
 FLOOR_MARGIN = 3.0   # the fixed RANGE_DB threshold is fine as long as it's this far over the floor
 SPLIT = 0.4          # with a raised floor, cut below floor + SPLIT * (speech - floor)
 STEADY_DB = 3.0      # a background is steady when its quietest 2% and 10% are this close
+# Bumped when the pause rules above or in track_dead_air change, so pauses saved in the analysis
+# cache by an older version are found again instead of reused.
+REVISION = 1
 
 
 def noise_floor(sound: npt.NDArray[np.float64]) -> float | None:
@@ -118,6 +121,11 @@ def track_dead_air(db: npt.NDArray[np.float64], window: float, hop: float = HOP,
     begins, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
     return [(round(a * hop, 3), round(b * hop, 3)) for a, b in zip(begins.tolist(), ends.tolist(), strict=True)
             if (b - a) * hop >= min_silence]
+
+
+def track_pauses_key(window: float) -> str:
+    """What track_dead_air's result depends on besides the audio, for the analysis cache."""
+    return f"{HOP:g}|{MIN_SILENCE:g}|{window:g}|r{REVISION}"
 
 
 def keep_ranges(length: float, pauses: Sequence[tuple[float, float]], pad: float = PAD,
