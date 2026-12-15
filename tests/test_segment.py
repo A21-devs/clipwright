@@ -291,6 +291,36 @@ def test_jumpcut_windows_dont_grow_across_a_long_silence():
     assert max(c.duration for c in cands) <= MAX_GROWTH * opt.max_len + opt.snap
 
 
+def test_jumpcut_long_best_range_doesnt_cost_a_clip():
+    """#228: a --jumpcut window's range runs up to twice its length, so greedy's best pick can be a
+    long range in the middle that leaves room for only one clip on each side. pick still makes -n
+    clips, each keeping --min, when they fit."""
+    from clipwright.jumpcut import kept_length
+    from clipwright.segment import greedy_pick
+
+    loud = np.zeros(300)  # 150s
+    loud[100:228] = 2.0  # 50-114s is the loud part, talk with a 0.9s pause every 2s
+    pauses = [(t + 2.2, t + 3.0) for t in np.arange(0, 50, 3.0)]
+    pauses += [(t + 1.1, t + 2.0) for t in np.arange(50, 114, 2.0)]
+    pauses += [(t + 2.2, t + 3.0) for t in np.arange(114, 147, 3.0)]
+    sig = Signals(0.5, loud, pauses=tuple((float(a), float(b)) for a, b in pauses))
+    opt = Options(count=4, min_len=20, max_len=35)
+    cands = candidates(sig, opt)
+    greedy = greedy_pick(cands, opt)
+    assert len(greedy) == 3 and greedy[0].duration > 50  # the repro: one long range takes the room
+
+    clips = pick(cands, opt)
+    assert len(clips) == 4
+    ends = [b for _, b in sig.pauses]
+    for c in clips:
+        assert kept_length(sig.pauses, ends, c.start, c.end) >= opt.min_len - 0.01
+    for a, b in zip(clips, clips[1:], strict=False):
+        assert a.end + opt.min_gap <= b.start
+    # when greedy already makes -n clips nothing changes
+    three = replace(opt, count=3)
+    assert pick(cands, three) == sorted(greedy_pick(cands, three), key=lambda c: c.start)
+
+
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 def test_peak_and_mean_match_numpy_bit_for_bit(dtype):
     from clipwright.segment import _mean, _peak
