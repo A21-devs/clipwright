@@ -8,6 +8,9 @@ Each signal the scorer uses gets a lane on a shared timeline:
 - scene cuts as ticks, --keywords hits as labelled marks
 - hatched in the score lane: stretches where no clip starts because nothing happens there (a
   still screen, no speech, nothing louder than average), so a gap in the score line has a reason
+- with --jumpcut, shaded in the loudness lane: the pauses it cuts out (darker where more of the
+  stretch is pause), so a long picked range with a short kept length, or a loud stretch with no
+  clip because too much of it is pause, has a reason
 
 The picked clips are shaded across every lane and listed with their score and reasons below.
 Long videos are binned down to at most MAX_POINTS points per lane, so a 3 hour VOD is still a
@@ -90,6 +93,28 @@ def dead_spans(sig: Signals, opt: Options, scores: FloatArray) -> Spans:
         else:
             spans.append([i, i + 1])
     return tuple((float(a), min(float(b), sig.duration)) for a, b in spans)
+
+
+PAUSE_BINS = WIDTH - LABEL_W  # one per SVG unit of the plot
+
+
+def pause_share(pauses: Spans | None, duration: float) -> tuple[float, ...]:
+    """--jumpcut's pauses (Signals.pauses) for drawing: the share of each of PAUSE_BINS equal
+    stretches of the video that's pause, 0-1, to 2 decimals. A bin is one SVG unit, so a 3 hour
+    VOD's thousands of pauses become at most PAUSE_BINS shades, and a bin of mostly talk with a
+    pause in it stays light instead of being drawn as all pause. Empty without --jumpcut."""
+    if not pauses or duration <= 0:
+        return ()
+    starts = np.array([a for a, _ in pauses])
+    lens = np.array([max(0.0, min(b, duration) - a) for a, b in pauses])
+    before = np.concatenate(([0.0], np.cumsum(lens)))  # pause time in the pauses before the k-th
+    edges = np.linspace(0.0, duration, PAUSE_BINS + 1)
+    # pause time up to each edge: the pauses that start before it, the last one only up to the edge
+    k = np.searchsorted(starts, edges, side="right")
+    last = np.maximum(k - 1, 0)
+    upto = np.where(k > 0, before[last] + np.clip(edges - starts[last], 0.0, lens[last]), 0.0)
+    share = np.clip(np.diff(upto) / np.diff(edges), 0.0, 1.0)
+    return tuple(round(float(v), 2) for v in share)
 
 
 def downsample(values: FloatArray, max_points: int = MAX_POINTS) -> FloatArray:
@@ -248,6 +273,10 @@ class Timeline:
     settings: str
     # start times where no clip starts because nothing happens there (dead_spans)
     dead: Spans = ()
+    # --jumpcut's pauses: the share of each of PAUSE_BINS stretches that's pause (pause_share),
+    # and their total in seconds. Empty and 0 without --jumpcut
+    pauses: tuple[float, ...] = ()
+    paused: float = 0.0
 
 
 def timeline(sig: Signals, opt: Options, cands: Sequence[Clip]) -> Timeline:
@@ -260,15 +289,20 @@ def timeline(sig: Signals, opt: Options, cands: Sequence[Clip]) -> Timeline:
         binned.append(Lane(lane.name, values, step, lane.note, low if len(values) < len(lane.values) else None))
     settings = (f"{opt.count} clips, {opt.min_len:g}-{opt.max_len:g}s, "
                 f"at least {opt.min_gap:g}s apart, {_clock(sig.duration)} of video")
-    return Timeline(sig.duration, tuple(binned), tuple(sig.cuts), tuple(sig.keywords), settings, dead)
+    if sig.pauses is not None:
+        settings += ", --jumpcut"
+    paused = sum(max(0.0, min(b, sig.duration) - a) for a, b in sig.pauses or ())
+    return Timeline(sig.duration, tuple(binned), tuple(sig.cuts), tuple(sig.keywords), settings, dead,
+                    pause_share(sig.pauses, sig.duration), round(paused, 2))
 
 
 def save_timeline(tl: Timeline, path: Path) -> None:
     def finite(values: FloatArray) -> list[float | None]:  # JSON has no NaN
         return [float(v) if math.isfinite(float(v)) else None for v in values]
 
-    data = {"version": 2, "duration": tl.duration, "settings": tl.settings, "cuts": list(tl.cuts),
+    data = {"version": 3, "duration": tl.duration, "settings": tl.settings, "cuts": list(tl.cuts),
             "keywords": [[t, p] for t, p in tl.keywords], "dead": [[a, b] for a, b in tl.dead],
+            "pauses": list(tl.pauses), "paused": tl.paused,
             "lanes": [{"name": ln.name, "hop": ln.hop, "note": ln.note, "values": finite(ln.values),
                        "low": None if ln.low is None else finite(ln.low)}
                       for ln in tl.lanes]}
@@ -279,7 +313,7 @@ def load_timeline(path: Path) -> Timeline:
     """Raises OSError if the file can't be read and ValueError if it isn't a saved Timeline."""
     try:
         data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("version") not in (1, 2):
+        if data.get("version") not in (1, 2, 3):
             raise ValueError(f"unknown version {data.get('version')!r}")
 
         def floats(values: list[float | None]) -> FloatArray:
@@ -292,8 +326,11 @@ def load_timeline(path: Path) -> Timeline:
             raise ValueError("a lane's low and values differ in length")
         # "dead" came after version 1 shipped, older files have none
         dead = tuple((float(a), float(b)) for a, b in data.get("dead", []))
+        # and "pauses" with version 3: an older --jumpcut report is redrawn without them
+        pauses = tuple(float(v) for v in data.get("pauses", []))
         return Timeline(float(data["duration"]), rows, tuple(float(t) for t in data["cuts"]),
-                        tuple((float(t), str(p)) for t, p in data["keywords"]), str(data["settings"]), dead)
+                        tuple((float(t), str(p)) for t, p in data["keywords"]), str(data["settings"]), dead,
+                        pauses, float(data.get("paused", 0.0)))
     except (KeyError, TypeError, AttributeError) as e:
         raise ValueError(f"not a saved report timeline ({e!r})") from e
 
@@ -332,12 +369,18 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
         x0, x1 = _x(a, duration), _x(b, duration)
         svg.append(f'<rect class="dead" x="{x0:.1f}" y="0" width="{max(1.0, x1 - x0):.1f}" height="{LANE_H}">'
                    f'<title>{_clock(a)}-{_clock(b)}: {DEAD_REASON}</title></rect>')
-    for n, c in enumerate(clips, 1):
+    for n, (c, length) in enumerate(zip(clips, rendered, strict=True), 1):
         x0, x1 = _x(c.start, duration), _x(c.end, duration)
         svg.append(f'<rect class="pick" x="{x0:.1f}" y="0" width="{max(1.0, x1 - x0):.1f}" '
-                   f'height="{height - 30}"><title>clip {n}: {_clock(c.start)}-{_clock(c.end)}, '
-                   f'score {c.score:.2f}</title></rect>')
+                   f'height="{height - 30}"><title>clip {n}: {_clock(c.start)}-{_clock(c.end)} '
+                   f'({_length(c.duration, length)}), score {c.score:.2f}</title></rect>')
         svg.append(f'<text class="num" x="{(x0 + x1) / 2:.1f}" y="{height - 34}">{n}</text>')
+    # --jumpcut's pauses over the loudness lane, on top of the picks so they show inside a picked
+    # range too (a track with no loudness lane is flat: no pauses)
+    loud_row = next((i for i, lane in enumerate(rows) if lane.name == "loudness"), None)
+    if loud_row is not None:
+        y0 = loud_row * (LANE_H + GAP)
+        svg.extend(_pause_rects(tl.pauses, duration, y0))
     for i, lane in enumerate(rows):
         y0 = i * (LANE_H + GAP)
         svg.extend(_scale(lane.values, y0, lane.name in ZSCORE_LANES, lane.low))
@@ -374,11 +417,37 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
     dead_total = sum(b - a for a, b in tl.dead)
     note = (f'<p class="settings">Hatched in the score lane ({_clock(dead_total)} of start times): '
             f'{DEAD_REASON}.</p>' if tl.dead else "")
+    if tl.pauses and loud_row is not None:
+        note += (f'<p class="settings">Shaded in the loudness lane ({_clock(tl.paused)} in all): {PAUSE_REASON}, '
+                 f'darker where more of it is pause. A clip\'s range runs past its length by the pauses in '
+                 f'it, up to twice its length.</p>')
     return _PAGE.format(title=html.escape(title), settings=html.escape(tl.settings), note=note,
                         svg="\n".join(svg), items=items or "<li>no clips</li>")
 
 
+def _pause_rects(share: Sequence[float], duration: float, y0: float) -> list[str]:
+    """One rect per run of bins with the same pause share (to the nearest 10%, and at least 10%
+    where there's any pause, so short pauses spread over a long video still show), shaded by it."""
+    out: list[str] = []
+    step = duration / len(share) if share else 0.0
+    levels = [max(0.1, round(v * 10) / 10) if v > 0 else 0.0 for v in share]
+    i, n = 0, len(levels)
+    while i < n:
+        j = i + 1
+        while j < n and levels[j] == levels[i]:
+            j += 1
+        if levels[i] > 0:
+            a, b = i * step, j * step
+            x0, x1 = _x(a, duration), _x(b, duration)
+            what = PAUSE_REASON if levels[i] >= 1 else f"{levels[i]:.0%} {PAUSE_REASON}"
+            out.append(f'<rect class="pause" x="{x0:.1f}" y="{y0}" width="{x1 - x0:.1f}" height="{LANE_H}" '
+                       f'fill-opacity="{levels[i]:g}"><title>{_clock(a)}-{_clock(b)}: {what}</title></rect>')
+        i = j
+    return out
+
+
 DEAD_REASON = "no clip starts here: still screen, no speech, nothing loud"
+PAUSE_REASON = "pauses --jumpcut cuts out"
 
 
 _PAGE = """<!doctype html>
@@ -416,6 +485,7 @@ svg {{ width: 100%; height: auto; display: block; }}
 .cut {{ stroke: var(--cut); stroke-width: 1; }}
 .kw {{ stroke: var(--kw); stroke-width: 2; }}
 .dead {{ fill: url(#dead); }}
+.pause {{ fill: var(--muted); opacity: .35; }}
 .hatch {{ stroke: var(--muted); stroke-width: 1.5; opacity: .45; }}
 ol {{ padding-left: 0; list-style: none; }}
 </style>

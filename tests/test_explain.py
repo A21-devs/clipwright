@@ -349,7 +349,151 @@ def test_a_saved_band_round_trips_and_an_old_timeline_still_loads(tmp_path):
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError):
         load_timeline(path)
-    data["version"] = 3
+    data["version"] = 4
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="unknown version"):
         load_timeline(path)
+
+
+def jumpcut_signals() -> Signals:
+    """signals() with --jumpcut: a 2s pause every 5s through the loud part (200-220s) and a 1s
+    pause every 10s elsewhere."""
+    from dataclasses import replace
+
+    pauses = [(float(t) + 3, float(t) + 5) for t in range(190, 230, 5)]
+    pauses += [(float(t) + 8, float(t) + 9) for t in range(0, 600, 10) if not 180 <= t < 230]
+    return replace(signals(), pauses=tuple(pauses))
+
+
+def test_jumpcut_pauses_shade_the_loudness_lane():
+    from clipwright.explain import PAUSE_BINS
+    from clipwright.jumpcut import kept_length
+
+    sig = jumpcut_signals()
+    assert sig.pauses is not None
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    ends = [b for _, b in sig.pauses]
+    lengths = [kept_length(sig.pauses, ends, c.start, c.end) for c in picked]
+    tl = timeline(sig, opt, cands)
+    total = sum(b - a for a, b in sig.pauses)
+    assert len(tl.pauses) == PAUSE_BINS and tl.paused == pytest.approx(total)
+    assert sum(tl.pauses) * 600 / PAUSE_BINS == pytest.approx(total, rel=0.01)
+    html_page = page(tl, picked, "talk.mp4", lengths)
+    assert 'class="pause"' in html_page
+    shaded = f"({total // 60:.0f}:{total % 60:02.0f} in all): pauses --jumpcut cuts out"
+    assert f"Shaded in the loudness lane {shaded}" in html_page
+    assert "--jumpcut" in tl.settings
+    # the pauses sit inside the loudness lane, which is the second one
+    ys = {float(y) for y in re.findall(r'<rect class="pause" x="[^"]*" y="([^"]*)"', html_page)}
+    assert ys == {84.0}
+    # every pause (1-2s, a bin is 0.68s) is under a rect at least half shaded
+    from clipwright.explain import _x
+    rects = [(float(x), float(x) + float(w), float(o)) for x, w, o in
+             re.findall(r'<rect class="pause" x="([^"]*)" y="[^"]*" width="([^"]*)" height="[^"]*" '
+                        r'fill-opacity="([^"]*)"', html_page)]
+    for a, b in sig.pauses:
+        mid = _x((a + b) / 2, 600.0)
+        assert any(x0 <= mid <= x1 and o >= 0.5 for x0, x1, o in rects)
+    # each pick's tooltip and list entry give its kept length next to its range
+    for c, length in zip(picked, lengths, strict=True):
+        if c.duration - length > 0.5:
+            label = f"{length:.0f}s after cutting pauses, {c.duration:.0f}s range"
+            assert html_page.count(label) == 2
+
+
+def test_without_jumpcut_the_report_has_no_pauses():
+    from dataclasses import replace
+
+    sig = signals()
+    assert sig.pauses is None
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    plain = build_html(sig, opt, cands, picked, "x.mp4")
+    assert 'class="pause"' not in plain and "Shaded" not in plain and "--jumpcut" not in plain
+    # --jumpcut on a video with no pauses draws the same page, only the settings line says so
+    none_found = build_html(replace(sig, pauses=()), opt, cands, picked, "x.mp4")
+    assert none_found.replace(", --jumpcut", "") == plain
+
+
+def test_pause_share_on_a_long_video_keeps_the_talk_light():
+    """#231 review: merging pauses closer than one SVG unit (12s on a 3 hour video) shaded 7683s
+    as pause when 1325s were."""
+    from clipwright.explain import PAUSE_BINS, pause_share
+
+    duration = 3 * 3600.0
+    rng = np.random.default_rng(1)
+    pauses, t = [], 0.0
+    while t < duration - 20:
+        t += rng.uniform(3, 15)
+        pauses.append((t, t + rng.uniform(0.5, 2.0)))
+        t = pauses[-1][1]
+    share = np.array(pause_share(tuple(pauses), duration))
+    assert len(share) == PAUSE_BINS
+    real = sum(b - a for a, b in pauses)
+    assert share.sum() * duration / PAUSE_BINS == pytest.approx(real, rel=0.01)
+    assert share.max() < 0.5  # no 12s stretch of this talk is mostly pause
+    assert pause_share(None, duration) == () and pause_share((), duration) == ()
+    # a bin entirely inside a pause is 1, one with none in it 0
+    one = pause_share(((100.0, 200.0),), 880.0)
+    assert one[99] == 0.0 and one[100:200] == (1.0,) * 100 and one[200] == 0.0
+
+
+def test_a_long_video_draws_at_most_one_rect_per_unit():
+    from clipwright.explain import PAUSE_BINS
+
+    duration = 3 * 3600.0
+    pauses = tuple((float(t), t + 0.7) for t in np.arange(0.0, duration - 1, 2.0))
+    loud = np.random.default_rng(2).normal(size=int(duration / 0.5))
+    sig = Signals(0.5, loud, pauses=pauses)
+    opt = Options(count=2)
+    html_page = build_html(sig, opt, candidates(sig, opt), [], "vod.mp4")
+    assert html_page.count('class="pause"') <= PAUSE_BINS
+    # 0.7s of every 2s: shaded at 30-40%, not as all pause
+    opacities = {float(v) for v in re.findall(r'class="pause"[^>]*fill-opacity="([^"]*)"', html_page)}
+    assert opacities and max(opacities) <= 0.4
+    assert "(1:03:00 in all)" in html_page
+
+
+def test_the_saved_timeline_keeps_the_pauses(tmp_path):
+    import json
+
+    sig = jumpcut_signals()
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    tl = timeline(sig, opt, cands)
+    path = tmp_path / "talk_explain.json"
+    save_timeline(tl, path)
+    loaded = load_timeline(path)
+    assert loaded.pauses == tl.pauses and loaded.paused == tl.paused
+    assert page(loaded, picked, "talk.mp4") == build_html(sig, opt, cands, picked, "talk.mp4")
+    # a version 2 file from before the pauses were saved loads without them
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["version"] = 2
+    del data["pauses"], data["paused"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    old = load_timeline(path)
+    assert old.pauses == () and 'class="pause"' not in page(old, picked, "talk.mp4")
+
+
+def test_short_spread_out_pauses_still_show_on_a_long_video():
+    """#231 review: 0.5s every 13s is 4% of each bin on a 3 hour video, which rounded to nothing."""
+    duration = 3 * 3600.0
+    pauses = tuple((float(t), t + 0.5) for t in np.arange(5.0, duration - 1, 13.0))
+    sig = Signals(0.5, np.random.default_rng(3).normal(size=int(duration / 0.5)), pauses=pauses)
+    opt = Options(count=2)
+    tl = timeline(sig, opt, candidates(sig, opt))
+    html_page = page(tl, [], "vod.mp4")
+    opacities = [float(v) for v in re.findall(r'class="pause"[^>]*fill-opacity="([^"]*)"', html_page)]
+    assert opacities and set(opacities) == {0.1}
+    assert "(6:56 in all)" in html_page  # 831 pauses, 415.5s
+
+
+def test_a_pause_past_the_last_hop_doesnt_lower_the_total():
+    sig = Signals(0.5, np.random.default_rng(4).normal(size=359), pauses=((50.0, 52.0), (179.8, 180.3)))
+    opt = Options(count=1)
+    assert sig.duration == 179.5  # the pauses were found over the probed 180.3s
+    assert timeline(sig, opt, candidates(sig, opt)).paused == pytest.approx(2.0)
