@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from clipwright import server
+from clipwright import server, transcribe
 from clipwright.pipeline import Job, RenderOptions
 from clipwright.server import App, make_server
 
@@ -46,9 +46,10 @@ Page = Any  # playwright.sync_api.Page, not typed here so the module loads witho
 
 
 def fake_run(job: Job, log: Callable[[str], None], progress: Callable[[str, float], None]) -> Path:
-    """Two clips, each with captions (.ass burned in, .srt for upload) and a cover, and a manifest
-    with the fields pipeline.run writes that the page reads: the video's duration (the end nudge
-    is capped at it), the render options (layout and aspect) and each clip's kept length."""
+    """Two clips, each with captions (.ass burned in, .srt for upload) and a cover, the transcript,
+    and a manifest with every field pipeline.run writes: among them the video's duration (the end
+    nudge is capped at it), the render options (layout and aspect), the transcript Write title
+    reads, the run's --copy backend (None here) and each clip's kept length."""
     log("reading audio")
     progress("audio", 1.0)
     assert job.out_dir is not None
@@ -65,8 +66,11 @@ def fake_run(job: Job, log: Callable[[str], None], progress: Callable[[str, floa
                       "subtitles": f"{base}.ass", "thumbnail": f"{base}.jpg"})
         progress("render", i / 2)
     manifest = job.out_dir / "manifest.json"
-    data = {"source": str(job.source), "duration": 120.0, "platform": None, "render": asdict(RenderOptions()),
-            "keywords": [], "words": None, "explain": None, "clips": clips}
+    words = [transcribe.Word(c["start"] + k, c["start"] + k + 0.5, f"word{k}") for c in clips for k in range(20)]
+    transcribe.save_words(words, job.out_dir / "talk_words.json")
+    data = {"source": str(job.source), "duration": 120.0, "platform": None, "url": None, "pick": None,
+            "copy": None, "copy_model": None, "render": asdict(RenderOptions()), "keywords": [],
+            "words": "talk_words.json", "explain": None, "clips": clips}
     manifest.write_text(json.dumps(data), encoding="utf-8")
     progress("done", 1.0)
     return manifest
