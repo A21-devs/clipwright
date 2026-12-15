@@ -652,10 +652,10 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
     Renders to a temp name first and swaps it in at the end, so a failed render leaves the old clip
     (and its captions) as they were. progress gets ("render", fraction) while it encodes.
 
-    Call it under editing(manifest). A run into the same folder clears every temp file it finds
-    there when it starts (_clear_leftovers), the clip's <base>.tmp.* and the render temps, on the
-    understanding that whoever wrote them holds the folder's edit lock while they're in use, so a
-    re-render outside the lock can lose its clip to a run that starts in the middle of it.
+    Call it under editing(manifest). A run into the same folder that starts in the middle of an
+    unlocked re-render takes it to be a killed process's leftovers (_clear_leftovers): any run
+    deletes the render's _clipwright_*.ass subtitle copy, and a run of the same video its
+    <base>.tmp.* clip too.
     """
     data = json.loads(manifest.read_text(encoding="utf-8"))
     clips = data["clips"]
