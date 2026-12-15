@@ -263,3 +263,28 @@ def test_a_cancel_before_the_ai_pick_makes_no_request(tmp_path: Path, monkeypatc
     with pytest.raises(Cancelled):
         _pick_run(tmp_path, monkeypatch, progress, asked)
     assert asked == []
+
+
+def long_jumpcut_range() -> Signals:
+    """The #228 signal (test_segment.test_jumpcut_long_best_range_doesnt_cost_a_clip): greedy's
+    best is a 54.5s --jumpcut range in the middle, and only 3 windows fit around it."""
+    loud = np.zeros(300)
+    loud[100:228] = 2.0
+    pauses = [(t + 2.2, t + 3.0) for t in np.arange(0, 50, 3.0)]
+    pauses += [(t + 1.1, t + 2.0) for t in np.arange(50, 114, 2.0)]
+    pauses += [(t + 2.2, t + 3.0) for t in np.arange(114, 147, 3.0)]
+    return Signals(0.5, loud, pauses=tuple((float(a), float(b)) for a, b in pauses))
+
+
+@pytest.mark.parametrize("words", [[Word(1.0, 1.5, "hi")], []], ids=["transcript", "no transcript"])
+def test_pick_still_fits_n_clips_when_the_shortlist_comes_up_short(words: list[Word]):
+    sig, opt = long_jumpcut_range(), Options(count=4, min_len=20, max_len=35)
+    assert len(aipick.shortlist(sig, opt)) == 3
+
+    def ask(*_a: Any) -> Any:
+        raise AssertionError("asked")  # 4 of 4 is nothing to choose between
+
+    picked = aipick.find_clips(sig, opt, words, ask, log=lambda _m: None)
+    assert len(picked) == 4
+    assert picked == aipick.pick(aipick.candidates(sig, opt), opt)
+

@@ -116,18 +116,23 @@ def blend(clips: Sequence[Clip], ratings: dict[int, tuple[float, str]], count: i
 
 def find_clips(sig: Signals, opt: Options, words: Sequence[Word], ask: Ask, platform: str | None = None,
                log: Callable[[str], None] = print, cands: Sequence[Clip] | None = None) -> list[Clip]:
-    """Clips picked with the model's help, or the plain signal pick if that isn't possible."""
-    short = shortlist(sig, opt, cands)
+    """Clips picked with the model's help, or the plain signal pick if that isn't possible.
+
+    The plain pick is from all the candidates, not the shortlist: when greedy can't place -n
+    windows (a long --jumpcut range in the middle, #228) the shortlist is all it found, and
+    segment.pick needs the other windows to fit -n."""
+    every = list(cands) if cands is not None else candidates(sig, opt)
+    short = shortlist(sig, opt, every)
     if not words:
         log("no transcript, so --pick has nothing to read: picking from audio and scenes only")
-        return pick(short, opt)
+        return pick(every, opt)
     if len(short) <= opt.count:
-        return short  # nothing to choose between
+        return pick(every, opt)  # nothing to choose between
     log(f"asking the model to rate {len(short)} candidates")
     try:
         ratings = parse(ask(prompt_for(short, words, platform), SYSTEM, SCHEMA), len(short))
     except copywriting.CopyError as e:
         log(f"AI pick failed ({e}), picking from audio and scenes only")
-        return pick(short, opt)
+        return pick(every, opt)
     log(f"model rated {len(ratings)} of {len(short)}")
     return blend(short, ratings, opt.count)
