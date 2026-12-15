@@ -152,7 +152,9 @@ def make_clips(video: str, count: int = 6, platform: str | None = None, layout: 
         progress.note("waiting for another make_clips call to finish")
         _wait_for(_RUN_LOCK, check)
     try:
-        manifest = pipeline.run(job, log=log, progress=progress)
+        # a re-render of this run (the review page, rerender_clip) or a run in another process
+        # holds the folder while it writes, which can take minutes: say so, like the waits above
+        manifest = pipeline.run(job, log=log, progress=progress, note=progress.note)
     finally:
         _RUN_LOCK.release()
     result = list_clips(str(manifest))
@@ -249,7 +251,9 @@ def rerender_clip(manifest: str, n: int, start: float | None = None, end: float 
         _wait_for(_RUN_LOCK, check)
     try:
         # the review page may be editing this run too, it's another process
-        with pipeline.editing(path, on_wait=lambda: progress.note("waiting for another edit of this run to finish"),
+        # the holder can also be a whole run into this folder in another process (#233)
+        with pipeline.editing(path, on_wait=lambda: progress.note("waiting for another run or edit of this folder "
+                                                                  "to finish"),
                               check=check):
             # read again under the lock: the run (or edit) we waited for may have changed this clip
             clip = _clip(path, n)

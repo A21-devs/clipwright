@@ -465,12 +465,17 @@ def _remove_temp_clips(out_dir: Path, stem: str) -> None:
 
 
 @contextlib.contextmanager
-def _holding_folder(out_dir: Path, log: Log, check: Callable[[], None] | None = None) -> Iterator[None]:
+def _holding_folder(out_dir: Path, log: Log, check: Callable[[], None] | None = None,
+                    note: Log | None = None) -> Iterator[None]:
     """Holds the folder's edit lock (EDIT_LOCK) for the `with` block, with a note in the log when
     another process (a run or a re-render) has it. check is called while waiting and may raise to give up
-    (a cancelled MCP call)."""
+    (a cancelled MCP call). note gets the same message, for a caller whose log nobody watches live
+    (the MCP server sends it as a progress notification)."""
     def waiting() -> None:
-        log(f"waiting for another clipwright process writing to {out_dir.name} to finish (a run or a re-render)")
+        message = f"waiting for another clipwright process writing to {out_dir.name} to finish (a run or a re-render)"
+        log(message)
+        if note is not None:
+            note(message)
 
     with folderlock.hold(out_dir / EDIT_LOCK, on_wait=waiting, check=check):
         yield
@@ -528,7 +533,10 @@ def dead_share(sig: segment.Signals) -> float:
     return float(np.count_nonzero(dead)) / len(sig.loudness)
 
 
-def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
+def run(job: Job, log: Log = print, progress: Progress = _no_progress, note: Log | None = None) -> Path:
+    """Analyzes job.source, picks and renders the clips and writes manifest.json; returns its path.
+    `note` also gets the message when the run has to wait for another process writing to the
+    output folder, for callers that report waits separately from the log (the MCP server)."""
     info = probe(job.source)
     log(f"{info.path.name}: {info.duration / 60:.1f} min, {info.width}x{info.height} @ {info.fps:.0f}fps")
     sig, words = analyze(info, job, log, progress)
@@ -566,7 +574,7 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress) -> Path:
     # (the review page of another `serve`, the MCP server) writes the same <base>.tmp.* names this
     # renders into and rewrites manifest.json, so one that started in the middle would lose its clip
     # to the swap-in, or put its entry into a manifest this is about to replace (#175).
-    with _holding_folder(out_dir, log, check=lambda: progress("render", 0.0)):
+    with _holding_folder(out_dir, log, check=lambda: progress("render", 0.0), note=note):
         _clear_leftovers(out_dir, stem)
         words_file = None
         if words:
