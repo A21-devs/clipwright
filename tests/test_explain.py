@@ -349,7 +349,95 @@ def test_a_saved_band_round_trips_and_an_old_timeline_still_loads(tmp_path):
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError):
         load_timeline(path)
-    data["version"] = 3
+    data["version"] = 4
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="unknown version"):
         load_timeline(path)
+
+
+def jumpcut_signals() -> Signals:
+    """signals() with --jumpcut: a 2s pause every 5s through the loud part (200-220s) and a 1s
+    pause every 10s elsewhere."""
+    from dataclasses import replace
+
+    pauses = [(float(t) + 3, float(t) + 5) for t in range(190, 230, 5)]
+    pauses += [(float(t) + 8, float(t) + 9) for t in range(0, 600, 10) if not 180 <= t < 230]
+    return replace(signals(), pauses=tuple(pauses))
+
+
+def test_jumpcut_pauses_shade_the_loudness_lane():
+    from clipwright.jumpcut import kept_length
+
+    sig = jumpcut_signals()
+    assert sig.pauses is not None
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    ends = [b for _, b in sig.pauses]
+    lengths = [kept_length(sig.pauses, ends, c.start, c.end) for c in picked]
+    tl = timeline(sig, opt, cands)
+    assert tl.pauses == sig.pauses  # a 600s video: none are close enough to merge
+    html_page = page(tl, picked, "talk.mp4", lengths)
+    assert html_page.count('class="pause"') == len(sig.pauses)
+    total = sum(b - a for a, b in sig.pauses)
+    shaded = f"({total // 60:.0f}:{total % 60:02.0f} in all): pauses --jumpcut cuts out"
+    assert f"Shaded in the loudness lane {shaded}" in html_page
+    assert "--jumpcut" in tl.settings
+    # the pauses sit inside the loudness lane, which is the second one
+    ys = {float(y) for y in re.findall(r'<rect class="pause" x="[^"]*" y="([^"]*)"', html_page)}
+    assert ys == {84.0}
+    # each pick's tooltip and list entry give its kept length next to its range
+    for c, length in zip(picked, lengths, strict=True):
+        if c.duration - length > 0.5:
+            label = f"{length:.0f}s after cutting pauses, {c.duration:.0f}s range"
+            assert html_page.count(label) == 2
+
+
+def test_without_jumpcut_the_report_has_no_pauses():
+    from dataclasses import replace
+
+    sig = signals()
+    assert sig.pauses is None
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    plain = build_html(sig, opt, cands, picked, "x.mp4")
+    assert 'class="pause"' not in plain and "Shaded" not in plain and "--jumpcut" not in plain
+    # --jumpcut on a video with no pauses draws the same page, only the settings line says so
+    none_found = build_html(replace(sig, pauses=()), opt, cands, picked, "x.mp4")
+    assert none_found.replace(", --jumpcut", "") == plain
+
+
+def test_pause_spans_merge_on_long_videos():
+    from clipwright.explain import LABEL_W, WIDTH, pause_spans
+
+    duration = 3 * 3600.0
+    pauses = tuple((float(t), t + 0.7) for t in np.arange(0.0, duration - 1, 2.0))  # 5400 pauses
+    spans = pause_spans(pauses, duration)
+    assert len(spans) < WIDTH - LABEL_W
+    assert spans[0][0] == 0.0 and spans[-1][1] == pytest.approx(pauses[-1][1])
+    assert pause_spans(None, duration) == () and pause_spans((), duration) == ()
+    # far apart ones stay apart
+    assert pause_spans(((10.0, 11.0), (100.0, 101.0)), 600.0) == ((10.0, 11.0), (100.0, 101.0))
+
+
+def test_the_saved_timeline_keeps_the_pauses(tmp_path):
+    import json
+
+    sig = jumpcut_signals()
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    picked = pick(cands, opt)
+    tl = timeline(sig, opt, cands)
+    path = tmp_path / "talk_explain.json"
+    save_timeline(tl, path)
+    loaded = load_timeline(path)
+    assert loaded.pauses == tl.pauses
+    assert page(loaded, picked, "talk.mp4") == build_html(sig, opt, cands, picked, "talk.mp4")
+    # a version 2 file from before the pauses were saved loads without them
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["version"] = 2
+    del data["pauses"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    old = load_timeline(path)
+    assert old.pauses == () and 'class="pause"' not in page(old, picked, "talk.mp4")
