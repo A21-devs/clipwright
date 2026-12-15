@@ -7,8 +7,8 @@ and a few settings:
 - cuts: scene cut times for a given threshold and fps
 - motion: how much the picture changes per frame (motion.py energy) at a given fps, found in
   the same decode as the cuts
-- pauses: --jumpcut's pauses over the whole track (jumpcut.track_dead_air) for one window
-  length and set of pause rules, so a cached --jumpcut run doesn't decode the track again
+- pauses: --jumpcut's pauses over the whole track (jumpcut.track_dead_air) per window length
+  and set of pause rules, so a cached --jumpcut run doesn't decode the track again
 - transcripts: whisper words per (model, language)
 
 It's tied to the video by size + modification time. If either changes, the whole file is
@@ -51,12 +51,27 @@ def fingerprint(source: Path) -> dict[str, int]:
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
+def _put_keyed(data: dict[str, Any], section: str, key: str, value: Any) -> None:
+    """data[section][key] = value, making the section a dict if it isn't one. For "pauses" the
+    entries from other pause rules (another jumpcut.REVISION, the key's last part) are dropped:
+    they're never read again, so they shouldn't stay in the file."""
+    entries = data.get(section)
+    if not isinstance(entries, dict):
+        entries = data[section] = {}
+    if section == "pauses":
+        revision = key.rpartition("|")[2]
+        for old in [k for k in entries if k.rpartition("|")[2] != revision]:
+            del entries[old]
+    entries[key] = value
+
+
 class AnalysisCache:
     def __init__(self, source: Path, path: Path | None = None) -> None:
         self.source = source
         self.path = path or cache_path(source)
         self.data: dict[str, Any] = self._load() or self._empty()
-        # what this instance changed: "audio", "cuts", "motion", "pauses", or ("transcripts", key)
+        # what this instance changed: "audio", "cuts", "motion", or (section, key) for the keyed
+        # sections ("transcripts", "pauses"), which are merged one key at a time on save
         self._changed: set[str | tuple[str, str]] = set()
         # set after a save fails (read-only folder, full disk), later saves don't try again
         self.unwritable = False
@@ -136,18 +151,22 @@ class AnalysisCache:
 
     # --- jumpcut pauses -----------------------------------------------------------------------
 
+    # One entry per key like the transcripts: the window is --max, which the platform presets
+    # change (55 by default, 58 for Shorts, 60 for TikTok), so cutting one video for two platforms
+    # would otherwise replace the other's pauses and decode again every time.
+
     def get_pauses(self, key: str) -> list[tuple[float, float]] | None:
         p = self.data.get("pauses")
-        if not isinstance(p, dict) or p.get("key") != key:
+        if not isinstance(p, dict) or key not in p:
             return None
         try:
-            return [(float(a), float(b)) for a, b in p["ranges"]]
-        except (KeyError, TypeError, ValueError):
+            return [(float(a), float(b)) for a, b in p[key]]
+        except (TypeError, ValueError):
             return None
 
     def put_pauses(self, key: str, ranges: list[tuple[float, float]]) -> None:
-        self.data["pauses"] = {"key": key, "ranges": [[a, b] for a, b in ranges]}
-        self._changed.add("pauses")
+        _put_keyed(self.data, "pauses", key, [[a, b] for a, b in ranges])
+        self._changed.add(("pauses", key))
 
     # --- transcripts -------------------------------------------------------------------------
 
@@ -170,11 +189,8 @@ class AnalysisCache:
             return None
 
     def put_words(self, model: str, language: str | None, words: list[Word]) -> None:
-        t = self.data.setdefault("transcripts", {})
-        if not isinstance(t, dict):
-            t = self.data["transcripts"] = {}
         key = self._words_key(model, language)
-        t[key] = [[w.start, w.end, w.text] for w in words]
+        _put_keyed(self.data, "transcripts", key, [[w.start, w.end, w.text] for w in words])
         self._changed.add(("transcripts", key))
 
     # --- disk --------------------------------------------------------------------------------
@@ -190,10 +206,8 @@ class AnalysisCache:
         merged = self._load() or self._empty()
         for change in self._changed:
             if isinstance(change, tuple):
-                merged.setdefault("transcripts", {})
-                if not isinstance(merged["transcripts"], dict):
-                    merged["transcripts"] = {}
-                merged["transcripts"][change[1]] = self.data["transcripts"][change[1]]
+                section, key = change
+                _put_keyed(merged, section, key, self.data[section][key])
             else:
                 merged[change] = self.data[change]
         # unique per process and thread, two writers must not share (and truncate) one temp file

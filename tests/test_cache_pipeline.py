@@ -371,8 +371,9 @@ def test_jumpcut_with_another_max_finds_the_pauses_again(video: Path, fakes: Cou
     analyze(video, render=RenderOptions(jumpcut=True))
     analyze(video, render=RenderOptions(jumpcut=True), clips=Options(max_len=20.0, min_len=10.0))
     assert fakes.decodes == 2
-    # the newer window length is the one saved, and that run now reuses it
+    # both are kept, so going back and forth between them (two platform presets) doesn't decode
     analyze(video, render=RenderOptions(jumpcut=True), clips=Options(max_len=20.0, min_len=10.0))
+    analyze(video, render=RenderOptions(jumpcut=True))
     assert fakes.decodes == 2
 
 

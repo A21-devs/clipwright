@@ -173,7 +173,43 @@ def test_pauses_round_trip_for_their_key(video: Path):
 
 def test_damaged_pauses_are_treated_as_missing(video: Path):
     c = AnalysisCache(video)
-    c.data["pauses"] = {"key": "k", "ranges": [[1.0]]}
+    c.data["pauses"] = {"k": [[1.0]], "j": None}
+    assert c.get_pauses("k") is None and c.get_pauses("j") is None
+    c.data["pauses"] = [[1.0, 2.0]]
     assert c.get_pauses("k") is None
-    c.data["pauses"] = {"key": "k", "ranges": None}
-    assert c.get_pauses("k") is None
+    c.put_pauses("k", [(1.0, 2.0)])  # and a damaged section is replaced on the next put
+    assert c.get_pauses("k") == [(1.0, 2.0)]
+
+
+def test_pauses_for_two_windows_are_both_kept(video: Path):
+    # --platform shorts (--max 58) and tiktok (60) runs of one video
+    c = AnalysisCache(video)
+    c.put_pauses("0.05|0.5|58|r1", [(1.0, 2.0)])
+    assert c.save()
+    other = AnalysisCache(video)
+    other.put_pauses("0.05|0.5|60|r1", [(1.0, 2.5)])
+    assert other.save()
+    again = AnalysisCache(video)
+    assert again.get_pauses("0.05|0.5|58|r1") == [(1.0, 2.0)]
+    assert again.get_pauses("0.05|0.5|60|r1") == [(1.0, 2.5)]
+
+
+def test_two_runs_saving_keep_each_others_pauses(video: Path):
+    a, b = AnalysisCache(video), AnalysisCache(video)  # loaded before either saved
+    a.put_pauses("0.05|0.5|58|r1", [(1.0, 2.0)])
+    b.put_pauses("0.05|0.5|60|r1", [(3.0, 4.0)])
+    assert a.save() and b.save()
+    again = AnalysisCache(video)
+    assert again.get_pauses("0.05|0.5|58|r1") == [(1.0, 2.0)]
+    assert again.get_pauses("0.05|0.5|60|r1") == [(3.0, 4.0)]
+
+
+def test_pauses_from_other_rules_are_dropped_when_new_ones_are_saved(video: Path):
+    c = AnalysisCache(video)
+    c.put_pauses("0.05|0.5|55|r1", [(1.0, 2.0)])
+    c.put_pauses("0.05|0.5|58|r1", [(1.0, 2.0)])
+    assert c.save()
+    c = AnalysisCache(video)
+    c.put_pauses("0.05|0.5|55|r2", [(1.5, 2.0)])
+    assert c.save()
+    assert set(json.loads(cache_path(video).read_text(encoding="utf-8"))["pauses"]) == {"0.05|0.5|55|r2"}
