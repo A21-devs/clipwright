@@ -260,6 +260,7 @@ def test_mcp_make_clips_says_when_it_waits_for_a_rerender(tmp_path: Path, monkey
     assert not t.is_alive() and failed == []
     assert rendered == ["v_clip01"]
     assert notes.count(waiting) == 1
-    # sent before the render's progress, which is where the call sat silently before
-    assert notes.index(waiting) < notes.index("done")
+    # sent before the render's progress, which is where the call sat silently before, and the
+    # cancel checks while it waits don't follow it with a "render 0%"
+    assert "render 0%" not in notes[notes.index(waiting):]
     assert not mcp_server._RUN_LOCK.locked()

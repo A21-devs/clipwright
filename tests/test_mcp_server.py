@@ -7,7 +7,7 @@ import pytest
 from conftest import make_video
 
 from clipwright import download, pipeline
-from clipwright.mcp_server import LINK_SPAN, RunProgress, ToolError, list_clips, make_clips, rerender_clip
+from clipwright.mcp_server import LINK_SPAN, STAGE_SPAN, RunProgress, ToolError, list_clips, make_clips, rerender_clip
 
 
 def _manifest(folder: Path) -> Path:
@@ -225,6 +225,21 @@ def test_note_stays_above_the_last_step():
     assert sent[0] == 0.0 and sent[2] == pytest.approx(0.3)
     assert all(a < b for a, b in zip(sent, sent[1:], strict=False)) and sent[-1] == 1.0
     assert len(sent) == 6
+
+
+def test_a_wait_checking_for_cancellation_doesnt_replace_its_note():
+    sent: list[str] = []
+    checks: list[int] = []
+    progress = RunProgress(lambda f, m: sent.append(m), STAGE_SPAN, check=lambda: checks.append(1))
+    progress("scenes", 1.0)
+    progress.note("waiting for a re-render")
+    for _ in range(3):  # pipeline.run polling the folder lock with progress("render", 0.0)
+        progress("render", 0.0)
+    assert sent[-1] == "waiting for a re-render" and len(checks) == 4
+    progress("render", 0.5)  # the encode is moving, that replaces it
+    progress("render", 0.0)  # a later 0% (the next clip, a new stage) is sent as usual again
+    progress("done", 1.0)
+    assert sent[-3:] == ["waiting for a re-render", "render 50%", "done"]
 
 
 def _fake_download(tmp_path: Path, calls: list[dict], srt: bool = True):

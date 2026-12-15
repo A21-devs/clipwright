@@ -91,6 +91,9 @@ class RunProgress:
                  check: Check | None = None) -> None:
         self.report, self.spans, self.last = report, spans, -1.0
         self.check = check
+        # set by note(): the waits that send one call progress(stage, 0.0) only to check for
+        # cancellation, so those don't replace the note until the stage really moves
+        self.noted = False
 
     def __call__(self, stage: str, fraction: float) -> None:
         # every stage of the pipeline reports progress while it runs, so this is where a cancelled
@@ -98,8 +101,9 @@ class RunProgress:
         if self.check is not None:
             self.check()
         span = self.spans.get(stage)
-        if span is None:
+        if span is None or (self.noted and fraction <= 0.0):
             return
+        self.noted = False
         lo, hi = span
         overall = lo + (hi - lo) * min(max(fraction, 0.0), 1.0)
         if overall < self.last + PROGRESS_STEP and not (overall >= 1.0 > self.last):
@@ -110,6 +114,7 @@ class RunProgress:
     def note(self, message: str) -> None:
         """A message between steps, sent just above the last value so it still counts as progress."""
         self.last = max(self.last + PROGRESS_STEP / 10, 0.0)
+        self.noted = True
         self.report(self.last, message)
 
 
