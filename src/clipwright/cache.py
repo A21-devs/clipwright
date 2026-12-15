@@ -7,6 +7,8 @@ and a few settings:
 - cuts: scene cut times for a given threshold and fps
 - motion: how much the picture changes per frame (motion.py energy) at a given fps, found in
   the same decode as the cuts
+- pauses: --jumpcut's pauses over the whole track (jumpcut.track_dead_air) for one window
+  length and set of pause rules, so a cached --jumpcut run doesn't decode the track again
 - transcripts: whisper words per (model, language)
 
 It's tied to the video by size + modification time. If either changes, the whole file is
@@ -54,7 +56,7 @@ class AnalysisCache:
         self.source = source
         self.path = path or cache_path(source)
         self.data: dict[str, Any] = self._load() or self._empty()
-        # what this instance changed: "audio", "cuts", "motion", or ("transcripts", key)
+        # what this instance changed: "audio", "cuts", "motion", "pauses", or ("transcripts", key)
         self._changed: set[str | tuple[str, str]] = set()
         # set after a save fails (read-only folder, full disk), later saves don't try again
         self.unwritable = False
@@ -131,6 +133,21 @@ class AnalysisCache:
     def put_motion(self, fps: int, energy: list[float]) -> None:
         self.data["motion"] = {"fps": fps, "energy": [round(float(v), 2) for v in energy]}
         self._changed.add("motion")
+
+    # --- jumpcut pauses -----------------------------------------------------------------------
+
+    def get_pauses(self, key: str) -> list[tuple[float, float]] | None:
+        p = self.data.get("pauses")
+        if not isinstance(p, dict) or p.get("key") != key:
+            return None
+        try:
+            return [(float(a), float(b)) for a, b in p["ranges"]]
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def put_pauses(self, key: str, ranges: list[tuple[float, float]]) -> None:
+        self.data["pauses"] = {"key": key, "ranges": [[a, b] for a, b in ranges]}
+        self._changed.add("pauses")
 
     # --- transcripts -------------------------------------------------------------------------
 

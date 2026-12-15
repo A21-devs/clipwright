@@ -156,3 +156,24 @@ def test_reads_a_cache_saved_under_the_old_name(video: Path):
     # written back under the new name, with the old sections kept
     assert json.loads(cache_path(video).read_text(encoding="utf-8"))["cuts"]
     assert not video.with_name("game.mp4.autoshorts.json").exists()
+
+
+def test_pauses_round_trip_for_their_key(video: Path):
+    c = AnalysisCache(video)
+    assert c.get_pauses("0.05|0.5|55|r1") is None
+    c.put_pauses("0.05|0.5|55|r1", [(1.25, 2.0), (30.5, 34.15)])
+    assert c.save()
+    again = AnalysisCache(video)
+    assert again.get_pauses("0.05|0.5|55|r1") == [(1.25, 2.0), (30.5, 34.15)]
+    assert again.get_pauses("0.05|0.5|35|r1") is None
+    # an empty list is a result too (a track with no pauses), not a miss
+    again.put_pauses("0.05|0.5|35|r1", [])
+    assert again.get_pauses("0.05|0.5|35|r1") == []
+
+
+def test_damaged_pauses_are_treated_as_missing(video: Path):
+    c = AnalysisCache(video)
+    c.data["pauses"] = {"key": "k", "ranges": [[1.0]]}
+    assert c.get_pauses("k") is None
+    c.data["pauses"] = {"key": "k", "ranges": None}
+    assert c.get_pauses("k") is None
