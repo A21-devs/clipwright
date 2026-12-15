@@ -18,13 +18,14 @@ import json
 import os
 import threading
 from collections.abc import Callable, Iterator
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from clipwright import server
-from clipwright.pipeline import Job
+from clipwright.pipeline import Job, RenderOptions
 from clipwright.server import App, make_server
 
 REQUIRED = os.environ.get("CLIPWRIGHT_BROWSER_TESTS") == "required"
@@ -45,7 +46,9 @@ Page = Any  # playwright.sync_api.Page, not typed here so the module loads witho
 
 
 def fake_run(job: Job, log: Callable[[str], None], progress: Callable[[str, float], None]) -> Path:
-    """Two clips, each with an .srt and a cover, like a run with captions makes."""
+    """Two clips, each with captions (.ass burned in, .srt for upload) and a cover, and a manifest
+    with the fields pipeline.run writes that the page reads: the video's duration (the end nudge
+    is capped at it), the render options (layout and aspect) and each clip's kept length."""
     log("reading audio")
     progress("audio", 1.0)
     assert job.out_dir is not None
@@ -55,12 +58,16 @@ def fake_run(job: Job, log: Callable[[str], None], progress: Callable[[str, floa
         base = f"talk_clip{i:02d}"
         (job.out_dir / f"{base}.mp4").write_bytes(b"\0" * 64)
         (job.out_dir / f"{base}.srt").write_text(f"1\n00:00:00,000 --> 00:00:01,000\nclip {i}\n", encoding="utf-8")
+        (job.out_dir / f"{base}.ass").write_text("[Script Info]\n", encoding="utf-8")
         (job.out_dir / f"{base}.jpg").write_bytes(b"\xff\xd8\xff\xd9")
-        clips.append({"start": i * 30.0, "end": i * 30.0 + 20, "score": 2.0 / i, "reasons": ["loud moment"],
-                      "file": f"{base}.mp4", "srt": f"{base}.srt", "thumbnail": f"{base}.jpg"})
+        clips.append({"start": i * 30.0, "end": i * 30.0 + 20, "length": 20.0, "score": 2.0 / i,
+                      "reasons": ["loud moment"], "file": f"{base}.mp4", "srt": f"{base}.srt",
+                      "subtitles": f"{base}.ass", "thumbnail": f"{base}.jpg"})
         progress("render", i / 2)
     manifest = job.out_dir / "manifest.json"
-    manifest.write_text(json.dumps({"source": str(job.source), "clips": clips}), encoding="utf-8")
+    data = {"source": str(job.source), "duration": 120.0, "platform": None, "render": asdict(RenderOptions()),
+            "keywords": [], "words": None, "explain": None, "clips": clips}
+    manifest.write_text(json.dumps(data), encoding="utf-8")
     progress("done", 1.0)
     return manifest
 
@@ -110,6 +117,9 @@ def test_a_submitted_job_shows_its_clips_with_their_files(page: Page, tmp_path: 
     cards.first.wait_for(timeout=10_000)
     assert cards.count() == 2
     sync_api.expect(page.locator("#summary")).to_be_visible()
+    sync_api.expect(page.locator("#summary-text")).to_have_text("2 clips")
+    # the cards take the run's frame from manifest["render"]["aspect"]
+    assert page.locator("#clips").evaluate("e => e.style.getPropertyValue('--clip-aspect')") == "9 / 16"
     for i, files in enumerate(cards.all(), 1):
         links = files.locator("a")
         assert links.all_inner_texts() == ["download mp4", "download srt", "download cover"]
