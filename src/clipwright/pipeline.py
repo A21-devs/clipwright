@@ -495,25 +495,25 @@ def _clear_leftovers(out_dir: Path, stem: str) -> None:
     on Linux all of them, on Windows the .tmp.ass and .tmp.srt (only the .tmp.mp4 is held open by
     ffmpeg)."""
     _remove_temp_clips(out_dir, stem)
-    _remove_old_render_temps(out_dir)
+    _remove_render_temps(out_dir)
 
 
 # render()'s subtitle copies and the covers' title files: _clipwright_<key>.ass and
 # _clipwright_cover_<key>.ass, the key unique per output file and process
 RENDER_TEMP = re.compile(r"_clipwright_(cover_)?[0-9a-f]{16}\.ass")
-RENDER_TEMP_AGE = 3600.0  # seconds; far longer than any one clip's encode
 
 
-def _remove_old_render_temps(out_dir: Path, now: float | None = None) -> None:
-    """Deletes render temp files a killed process left behind. The name has the process id in it,
-    so no later render reuses (and removes) it. Only old ones: another run in a shared -o folder
-    doesn't hold the edit lock and may be encoding with one right now."""
-    now = time.time() if now is None else now
+def _remove_render_temps(out_dir: Path) -> None:
+    """Deletes the render temp files a killed process left behind, however new. The name has the
+    process id in it, so no later render reuses (and removes) one. Safe because this only runs
+    under the folder's edit lock (_clear_leftovers), and everything that renders into the folder
+    holds that lock while it does (#233): run() from its clean-up to the manifest write, and
+    rerender_clip only under editing() (the review page's trim and relayout, MCP rerender_clip).
+    So no process can be in the middle of an encode with one of these right now."""
     for f in out_dir.iterdir():
         if RENDER_TEMP.fullmatch(f.name):
             with contextlib.suppress(OSError):
-                if now - f.stat().st_mtime > RENDER_TEMP_AGE:
-                    f.unlink()
+                f.unlink()
 
 
 def _swap_in(out_dir: Path, bases: list[str]) -> None:
@@ -651,6 +651,11 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
 
     Renders to a temp name first and swaps it in at the end, so a failed render leaves the old clip
     (and its captions) as they were. progress gets ("render", fraction) while it encodes.
+
+    Call it under editing(manifest). A run into the same folder that starts in the middle of an
+    unlocked re-render takes it to be a killed process's leftovers (_clear_leftovers): any run
+    deletes the render's _clipwright_*.ass subtitle copy, and a run of the same video its
+    <base>.tmp.* clip too.
     """
     data = json.loads(manifest.read_text(encoding="utf-8"))
     clips = data["clips"]
