@@ -167,7 +167,6 @@ def test_setup_failures_stop_after_the_first_clip(tmp_path: Path, monkeypatch: p
                         lambda *a: [Clip(i * 20.0, i * 20.0 + 15, 1.0, ()) for i in range(3)])
     monkeypatch.setattr(pipeline, "_render_one",
                         lambda *a, **k: pipeline.Rendered("c.mp4", None, None, None, 15.0))
-    monkeypatch.setattr(pipeline.transcribe, "save_words", lambda *a: None)
     job = pipeline.Job(source=Path("v.mp4"), out_dir=tmp_path, copy="claude")
     data = json.loads(pipeline.run(job, log=lambda _m: None).read_text())
     assert len(tries) == calls
@@ -201,7 +200,6 @@ def test_a_cancel_lands_between_the_title_requests(tmp_path: Path, monkeypatch: 
                         lambda *a: [Clip(i * 20.0, i * 20.0 + 15, 1.0, ()) for i in range(3)])
     monkeypatch.setattr(pipeline, "_render_one",
                         lambda *a, **k: pipeline.Rendered("c.mp4", None, None, None, 15.0))
-    monkeypatch.setattr(pipeline.transcribe, "save_words", lambda *a: None)
     job = pipeline.Job(source=Path("v.mp4"), out_dir=tmp_path, copy="ollama")
     with pytest.raises(Cancelled):
         pipeline.run(job, log=lambda _m: None, progress=progress)

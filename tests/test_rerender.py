@@ -305,6 +305,84 @@ def test_a_stopped_run_leaves_the_last_finished_run_alone(tmp_path: Path):
     assert all(probe(out / c["file"]).duration > 9 for c in json.loads(manifest.read_text())["clips"])
 
 
+def _transcribes_as(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """Runs see a transcript of `text` repeated every 2s, without loading whisper."""
+    real = pipeline.analyze
+
+    def analyze(info, job, log, progress):
+        sig, _ = real(info, job, log, progress)
+        return sig, [Word(t, t + 1.0, text) for t in range(0, int(info.duration), 2)]
+    monkeypatch.setattr(pipeline, "analyze", analyze)
+
+
+def test_a_stopped_run_keeps_the_last_finished_runs_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    src = tmp_path / "v.mp4"
+    make_video(src, duration=60)
+    out = tmp_path / "out"
+    job = Job(source=src, out_dir=out, clips=Options(count=2, min_len=10, max_len=15),
+              render=RenderOptions(encoder="libx264", layout="fit"), captions=False)
+    _transcribes_as(monkeypatch, "tiny")
+    manifest = run(job, log=lambda _m: None)
+    words_file = out / json.loads(manifest.read_text())["words"]
+    assert words_file.name == "v_words.json" and {w.text for w in load_words(words_file)} == {"tiny"}
+
+    class Stopped(BaseException):
+        pass
+
+    def stop_in_the_second_clip(stage: str, f: float) -> None:
+        if stage == "render" and 0.6 < f < 0.9:
+            raise Stopped
+
+    _transcribes_as(monkeypatch, "large")
+    with pytest.raises(Stopped):
+        run(job, log=lambda _m: None, progress=stop_in_the_second_clip)
+    # the old manifest still points at v_words.json, so a re-render of its clips must find its words
+    assert {w.text for w in load_words(words_file)} == {"tiny"}
+    assert not (out / "v_words.tmp.json").exists()
+
+    run(job, log=lambda _m: None)  # a run that finishes does replace it
+    assert {w.text for w in load_words(words_file)} == {"large"}
+    assert not (out / "v_words.tmp.json").exists()
+
+
+@pytest.mark.parametrize("fails", ["write", "replace"])
+def test_a_transcript_that_cant_be_saved_leaves_the_last_finished_run_alone(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str):
+    src = tmp_path / "v.mp4"
+    make_video(src, duration=60)
+    out = tmp_path / "out"
+    job = Job(source=src, out_dir=out, clips=Options(count=2, min_len=10, max_len=15),
+              render=RenderOptions(encoder="libx264", layout="fit"), captions=False)
+    _transcribes_as(monkeypatch, "tiny")
+    run(job, log=lambda _m: None)
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+
+    _transcribes_as(monkeypatch, "large")
+    if fails == "write":  # a full disk: part of the file, then an error
+        def save_words(words: list[Word], path: Path) -> None:
+            path.write_text('[[0.0, 1.0, "lar', encoding="utf-8")
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(pipeline.transcribe, "save_words", save_words)
+    else:  # Windows, while Write title on the review page has the old one open
+        real_replace = os.replace
+
+        def replace(a, b) -> None:
+            if Path(b).name == "v_words.json":
+                raise PermissionError(13, "The process cannot access the file", str(b))
+            real_replace(a, b)
+        monkeypatch.setattr(pipeline.os, "replace", replace)
+    with pytest.raises(OSError):
+        run(job, log=lambda _m: None)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+
+def test_a_killed_runs_temp_transcript_is_removed_by_the_next_run(tmp_path: Path):
+    for name in ("v_words.tmp.json", "v_words.json", "vv_words.tmp.json"):
+        (tmp_path / name).write_text("[]")
+    pipeline._clear_leftovers(tmp_path, "v")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["v_words.json", "vv_words.tmp.json"]
+
+
 def test_swap_in_replaces_and_drops_what_the_new_clip_lacks(tmp_path: Path):
     for name in ("v_clip01.mp4", "v_clip01.srt", "v_clip01.txt", "v_clip01.jpg"):
         (tmp_path / name).write_text("old")

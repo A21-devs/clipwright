@@ -495,7 +495,15 @@ def _clear_leftovers(out_dir: Path, stem: str) -> None:
     on Linux all of them, on Windows the .tmp.ass and .tmp.srt (only the .tmp.mp4 is held open by
     ffmpeg)."""
     _remove_temp_clips(out_dir, stem)
+    with contextlib.suppress(OSError):
+        _words_temp(out_dir, stem).unlink(missing_ok=True)
     _remove_render_temps(out_dir)
+
+
+def _words_temp(out_dir: Path, stem: str) -> Path:
+    """Where run() writes the transcript until the clips are swapped in: the finished run's
+    <stem>_words.json stays what its manifest's "words" points at until then."""
+    return out_dir / f"{stem}_words.tmp.json"
 
 
 # render()'s subtitle copies and the covers' title files: _clipwright_<key>.ass and
@@ -583,18 +591,24 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress, note: Log
     # to the swap-in, or put its entry into a manifest this is about to replace (#175).
     with _holding_folder(out_dir, log, check=lambda: progress("render", 0.0), note=note):
         _clear_leftovers(out_dir, stem)
-        words_file = None
-        if words:
-            words_file = f"{stem}_words.json"
-            transcribe.save_words(words, out_dir / words_file)
+        words_file = f"{stem}_words.json" if words else None
+        words_temp = _words_temp(out_dir, stem)
         progress("render", 0.0)
         # Every clip is rendered to <base>.tmp.* and only swapped in once they're all done, so a run
         # that's stopped (Ctrl+C, a cancelled MCP call, a failed encode) leaves the folder as the last
-        # finished run had it instead of a truncated clip its manifest still points at.
+        # finished run had it instead of a truncated clip its manifest still points at. The
+        # transcript too: a re-render of the old run's clips reads <stem>_words.json (#246)
         try:
             results = _render_clips(job, info, sig, words, clips, out_dir, stem, log, progress)
+            if words_file:
+                transcribe.save_words(words, words_temp)
+                # before the clips: on Windows this fails while the page's Write title is reading the
+                # old transcript (it does that without the edit lock), and then nothing has changed yet
+                os.replace(words_temp, out_dir / words_file)
         except BaseException:
             _remove_temp_clips(out_dir, stem)
+            with contextlib.suppress(OSError):  # don't hide the error that stopped the run
+                words_temp.unlink(missing_ok=True)
             raise
         _swap_in(out_dir, [f"{stem}_clip{i:02d}" for i in range(1, len(clips) + 1)])
         removed = remove_stale_clips(out_dir, stem, keep=len(clips))
