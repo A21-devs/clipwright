@@ -111,14 +111,36 @@ def page(browser: Any, page_url: str) -> Iterator[Page]:
     assert not errors, f"script errors on the page: {errors}"
 
 
-def test_a_submitted_job_shows_its_clips_with_their_files(page: Page, tmp_path: Path):
+def start_job(page: Page, tmp_path: Path) -> Any:
+    """Submits a job for a dummy talk.mp4 and waits for the fake run's cards. Returns their locator."""
     video = tmp_path / "talk.mp4"
     video.write_bytes(b"\0")
     page.fill("input[name=video]", str(video))
     page.click("button[type=submit]")
-
-    cards = page.locator("#clips .files")
+    cards = page.locator("#clips article.clip")
     cards.first.wait_for(timeout=10_000)
+    return cards
+
+
+def recording_rerender(calls: list[tuple[int, float, float, str | None]]) -> Callable[..., dict[str, Any]]:
+    """Stands in for pipeline.rerender_clip: records (n, start, end, layout) and updates the
+    manifest entry the way the real one does, so the page gets a changed manifest back."""
+    def fake(manifest: Path, n: int, start: float, end: float, log: Callable[[str], None],
+             layout: str | None = None) -> dict[str, Any]:
+        calls.append((n, start, end, layout))
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        entry = data["clips"][n - 1]
+        entry.update(start=start, end=end, edited=True)
+        if layout is not None:
+            entry["layout"] = layout
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        return dict(entry)
+    return fake
+
+
+def test_a_submitted_job_shows_its_clips_with_their_files(page: Page, tmp_path: Path):
+    start_job(page, tmp_path)
+    cards = page.locator("#clips .files")
     assert cards.count() == 2
     sync_api.expect(page.locator("#summary")).to_be_visible()
     sync_api.expect(page.locator("#summary-text")).to_have_text("2 clips")
@@ -134,3 +156,120 @@ def test_a_submitted_job_shows_its_clips_with_their_files(page: Page, tmp_path: 
         assert href is not None and href.startswith("/api/jobs/") and href.endswith(f"/files/talk_clip{i:02d}.srt")
         body = page.evaluate("href => fetch(href).then(r => r.text())", href)
         assert f"clip {i}" in body
+
+
+def _rows(card: Any) -> tuple[Any, Any, Any]:
+    """A card's start, end and layout rows."""
+    rows = card.locator(".nudge")
+    return rows.nth(0), rows.nth(1), rows.nth(2)
+
+
+def _posts(page: Page) -> list[Any]:
+    """The JSON bodies of every clip edit the page sends from now on."""
+    bodies: list[Any] = []
+    page.on("request", lambda r: bodies.append(r.post_data_json)
+            if r.method == "POST" and "/clips/" in r.url else None)
+    return bodies
+
+
+def test_nudges_and_rerender_send_the_new_range_without_a_layout(page: Page, tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[int, float, float, str | None]] = []
+    monkeypatch.setattr(server, "rerender_clip", recording_rerender(calls))
+    card = start_job(page, tmp_path).nth(0)  # clip 1 runs 30-50s
+    bodies = _posts(page)
+    start_row, end_row, _ = _rows(card)
+    rerender = card.get_by_role("button", name="Re-render", exact=True)
+    sync_api.expect(rerender).to_be_disabled()
+
+    start_row.get_by_role("button", name="+1s").click()
+    start_row.get_by_role("button", name="+1s").click()
+    end_row.get_by_role("button", name="-1s").click()
+    sync_api.expect(card.locator(".times")).to_have_text("0:32.0 - 0:49.0  (17.0s)  edited")
+    rerender.click()
+
+    # the cards are rebuilt from the new manifest, so look the first one up again
+    card = page.locator("#clips article.clip").nth(0)
+    sync_api.expect(card.locator(".times")).to_have_text("0:32.0 - 0:49.0  (17.0s)")
+    assert bodies == [{"start": 32, "end": 49}]
+    assert calls == [(1, 32, 49, None)]
+    sync_api.expect(card.get_by_role("button", name="Re-render", exact=True)).to_be_disabled()
+
+
+def test_the_end_nudge_stops_at_the_video_duration(page: Page, tmp_path: Path):
+    card = start_job(page, tmp_path).nth(1)  # clip 2 runs 60-80s of a 120s video
+    _, end_row, _ = _rows(card)
+    for _ in range(45):
+        end_row.get_by_role("button", name="+1s").click()
+    sync_api.expect(card.locator(".times")).to_have_text("1:00.0 - 2:00.0  (60.0s)  edited")
+
+
+def test_reset_puts_the_card_back_and_sends_nothing(page: Page, tmp_path: Path,
+                                                    monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[int, float, float, str | None]] = []
+    monkeypatch.setattr(server, "rerender_clip", recording_rerender(calls))
+    card = start_job(page, tmp_path).nth(0)
+    bodies = _posts(page)
+    start_row, _, layout_row = _rows(card)
+    start_row.get_by_role("button", name="-1s").click()
+    layout_row.locator("select").select_option("fit")
+    sync_api.expect(card.locator(".times")).to_contain_text("edited")
+
+    card.get_by_role("button", name="Reset").click()
+    sync_api.expect(card.locator(".times")).to_have_text("0:30.0 - 0:50.0  (20.0s)")
+    sync_api.expect(layout_row.locator("select")).to_have_value("blur")
+    sync_api.expect(card.get_by_role("button", name="Re-render", exact=True)).to_be_disabled()
+    sync_api.expect(card.get_by_role("button", name="Reset")).to_be_disabled()
+    assert bodies == [] and calls == []
+
+
+def test_changing_only_the_layout_sends_only_the_layout(page: Page, tmp_path: Path,
+                                                        monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[int, float, float, str | None]] = []
+    monkeypatch.setattr(server, "rerender_clip", recording_rerender(calls))
+    card = start_job(page, tmp_path).nth(1)
+    bodies = _posts(page)
+    _, _, layout_row = _rows(card)
+    layout_row.locator("select").select_option("crop")
+    card.get_by_role("button", name="Re-render", exact=True).click()
+
+    card = page.locator("#clips article.clip").nth(1)
+    sync_api.expect(_rows(card)[2].locator("select")).to_have_value("crop")
+    assert bodies == [{"layout": "crop"}]
+    # the server re-renders it over the range it already had
+    assert calls == [(2, 60, 80, "crop")]
+    # the other card keeps the run's layout
+    sync_api.expect(_rows(page.locator("#clips article.clip").nth(0))[2].locator("select")).to_have_value("blur")
+
+
+def test_speaker_is_disabled_without_opencv_but_a_speaker_clip_still_shows_it(
+        page: Page, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    real_check = server.check_layout
+
+    def no_opencv(layout: object) -> Any:
+        if layout == "speaker":
+            raise ValueError("the speaker layout needs OpenCV: pip install 'clipwright[speaker]'")
+        return real_check(layout)
+
+    def run_with_a_speaker_clip(job: Job, log: Callable[[str], None],
+                                progress: Callable[[str, float], None]) -> Path:
+        manifest = fake_run(job, log, progress)
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["clips"][1]["layout"] = "speaker"  # rendered by an install that had OpenCV
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        return manifest
+
+    monkeypatch.setattr(server, "check_layout", no_opencv)
+    monkeypatch.setattr(server, "run", run_with_a_speaker_clip)
+    page.reload()  # /api/info is read on load
+
+    form_option = page.locator('select[name="layout"] option[value="speaker"]')
+    sync_api.expect(form_option).to_be_disabled()
+    sync_api.expect(form_option).to_have_text("speaker (not installed)")
+    assert "needs OpenCV" in (form_option.get_attribute("title") or "")
+
+    cards = start_job(page, tmp_path)
+    for i, current in ((0, "blur"), (1, "speaker")):
+        select = _rows(cards.nth(i))[2].locator("select")
+        sync_api.expect(select).to_have_value(current)
+        sync_api.expect(select.locator('option[value="speaker"]')).to_be_disabled()
