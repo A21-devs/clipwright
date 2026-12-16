@@ -124,13 +124,16 @@ def start_job(page: Page, tmp_path: Path) -> Any:
 
 def recording_rerender(calls: list[tuple[int, float, float, str | None]]) -> Callable[..., dict[str, Any]]:
     """Stands in for pipeline.rerender_clip: records (n, start, end, layout) and updates the
-    manifest entry the way the real one does, so the page gets a changed manifest back."""
+    manifest entry the way the real one does, so the page gets a changed manifest back: `edited`
+    only once the range moved (a layout change keeps the score's range) and the new `length`."""
     def fake(manifest: Path, n: int, start: float, end: float, log: Callable[[str], None],
              layout: str | None = None) -> dict[str, Any]:
         calls.append((n, start, end, layout))
         data = json.loads(manifest.read_text(encoding="utf-8"))
         entry = data["clips"][n - 1]
-        entry.update(start=start, end=end, edited=True)
+        moved = abs(start - entry["start"]) > 0.005 or abs(end - entry["end"]) > 0.005
+        entry.update(start=start, end=end, length=round(end - start, 2),
+                     edited=bool(entry.get("edited")) or moved)
         if layout is not None:
             entry["layout"] = layout
         manifest.write_text(json.dumps(data), encoding="utf-8")
@@ -196,6 +199,27 @@ def test_nudges_and_rerender_send_the_new_range_without_a_layout(page: Page, tmp
     sync_api.expect(card.get_by_role("button", name="Re-render", exact=True)).to_be_disabled()
 
 
+def test_rerender_refuses_a_range_under_a_second_without_sending_it(page: Page, tmp_path: Path):
+    card = start_job(page, tmp_path).nth(0)  # clip 1 runs 30-50s
+    bodies = _posts(page)
+    _, end_row, _ = _rows(card)
+    for _ in range(20):
+        end_row.get_by_role("button", name="-1s").click()
+    sync_api.expect(card.locator(".times")).to_have_text("0:30.0 - 0:30.0  (0.0s)  edited")
+    card.get_by_role("button", name="Re-render", exact=True).click()
+    sync_api.expect(card.locator(".error")).to_have_text("a clip has to be at least 1s long")
+    page.wait_for_timeout(300)  # a request it shouldn't have sent would show up by now
+    assert bodies == []
+
+
+def test_the_start_nudge_stops_at_zero(page: Page, tmp_path: Path):
+    card = start_job(page, tmp_path).nth(0)  # clip 1 starts at 30s
+    start_row, _, _ = _rows(card)
+    for _ in range(32):
+        start_row.get_by_role("button", name="-1s").click()
+    sync_api.expect(card.locator(".times")).to_have_text("0:00.0 - 0:50.0  (50.0s)  edited")
+
+
 def test_the_end_nudge_stops_at_the_video_duration(page: Page, tmp_path: Path):
     card = start_job(page, tmp_path).nth(1)  # clip 2 runs 60-80s of a 120s video
     _, end_row, _ = _rows(card)
@@ -236,8 +260,9 @@ def test_changing_only_the_layout_sends_only_the_layout(page: Page, tmp_path: Pa
     card = page.locator("#clips article.clip").nth(1)
     sync_api.expect(_rows(card)[2].locator("select")).to_have_value("crop")
     assert bodies == [{"layout": "crop"}]
-    # the server re-renders it over the range it already had
+    # the server re-renders it over the range it already had, so the score still fits it
     assert calls == [(2, 60, 80, "crop")]
+    sync_api.expect(card.locator(".meta > div").nth(1)).to_have_text("score 1.00")
     # the other card keeps the run's layout
     sync_api.expect(_rows(page.locator("#clips article.clip").nth(0))[2].locator("select")).to_have_value("blur")
 
