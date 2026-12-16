@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 
 from . import __version__, copywriting, download, keywords, progressbar, speaker
 from .captions import STYLES
-from .pipeline import Job, Progress, run
+from .pipeline import MIN_CLIP, Job, Progress, run
 from .platforms import PLATFORMS, aspect_for, lengths
 from .probe import ToolMissing, require
 from .render import ASPECTS, LAYOUTS, RenderOptions
@@ -182,8 +182,12 @@ def check_job_args(args: argparse.Namespace) -> str | None:
         args.min_len, args.max_len = lengths(args.platform, args.min_len, args.max_len)
     except ValueError as e:
         return str(e)
-    if args.min_len <= 0 or args.max_len < args.min_len:
-        return "--min must be > 0 and --max must be >= --min"
+    if args.min_len < MIN_CLIP:
+        return f"--min must be at least {MIN_CLIP:g}s"
+    if args.max_len < MIN_CLIP:
+        return f"--max must be at least {MIN_CLIP:g}s"
+    if args.max_len < args.min_len:
+        return "--max must be >= --min"
     args.aspect = aspect_for(args.platform, args.aspect)
     return None
 
