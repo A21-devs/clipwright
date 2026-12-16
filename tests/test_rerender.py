@@ -345,6 +345,37 @@ def test_a_stopped_run_keeps_the_last_finished_runs_transcript(tmp_path: Path, m
     assert not (out / "v_words.tmp.json").exists()
 
 
+@pytest.mark.parametrize("fails", ["write", "replace"])
+def test_a_transcript_that_cant_be_saved_leaves_the_last_finished_run_alone(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str):
+    src = tmp_path / "v.mp4"
+    make_video(src, duration=60)
+    out = tmp_path / "out"
+    job = Job(source=src, out_dir=out, clips=Options(count=2, min_len=10, max_len=15),
+              render=RenderOptions(encoder="libx264", layout="fit"), captions=False)
+    _transcribes_as(monkeypatch, "tiny")
+    run(job, log=lambda _m: None)
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+
+    _transcribes_as(monkeypatch, "large")
+    if fails == "write":  # a full disk: part of the file, then an error
+        def save_words(words: list[Word], path: Path) -> None:
+            path.write_text('[[0.0, 1.0, "lar', encoding="utf-8")
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(pipeline.transcribe, "save_words", save_words)
+    else:  # Windows, while Write title on the review page has the old one open
+        real_replace = os.replace
+
+        def replace(a, b) -> None:
+            if Path(b).name == "v_words.json":
+                raise PermissionError(13, "The process cannot access the file", str(b))
+            real_replace(a, b)
+        monkeypatch.setattr(pipeline.os, "replace", replace)
+    with pytest.raises(OSError):
+        run(job, log=lambda _m: None)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+
 def test_a_killed_runs_temp_transcript_is_removed_by_the_next_run(tmp_path: Path):
     for name in ("v_words.tmp.json", "v_words.json", "vv_words.tmp.json"):
         (tmp_path / name).write_text("[]")

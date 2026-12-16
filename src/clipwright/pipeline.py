@@ -600,16 +600,17 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress, note: Log
         # transcript too: a re-render of the old run's clips reads <stem>_words.json (#246)
         try:
             results = _render_clips(job, info, sig, words, clips, out_dir, stem, log, progress)
-            if words:
+            if words_file:
                 transcribe.save_words(words, words_temp)
+                # before the clips: on Windows this fails while the page's Write title is reading the
+                # old transcript (it does that without the edit lock), and then nothing has changed yet
+                os.replace(words_temp, out_dir / words_file)
         except BaseException:
             _remove_temp_clips(out_dir, stem)
             with contextlib.suppress(OSError):  # don't hide the error that stopped the run
                 words_temp.unlink(missing_ok=True)
             raise
         _swap_in(out_dir, [f"{stem}_clip{i:02d}" for i in range(1, len(clips) + 1)])
-        if words_file:
-            os.replace(words_temp, out_dir / words_file)
         removed = remove_stale_clips(out_dir, stem, keep=len(clips))
         if removed:
             log(f"removed {removed} clip file(s) left over from an earlier run")
