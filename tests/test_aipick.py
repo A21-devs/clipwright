@@ -205,7 +205,6 @@ def test_pipeline_uses_pick_and_records_it(tmp_path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(pipeline, "analyze", lambda *a: (signals(), words_every_second()))
     monkeypatch.setattr(pipeline, "_render_one",
                         lambda *a, **k: pipeline.Rendered(f"{a[5]}.mp4", None, None, None, a[3] - a[2]))
-    monkeypatch.setattr(pipeline.transcribe, "save_words", lambda *a: None)
     job = pipeline.Job(source=Path("v.mp4"), out_dir=tmp_path, clips=Options(count=2, min_len=20, max_len=30),
                        pick="openai", copy_model="m")
     data = json.loads(pipeline.run(job, log=lambda _m: None).read_text())
@@ -238,7 +237,6 @@ def _pick_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, progress: Any, as
     monkeypatch.setattr(pipeline, "analyze", lambda *a: (signals(), words_every_second()))
     monkeypatch.setattr(pipeline, "_render_one",
                         lambda *a, **k: pipeline.Rendered(f"{a[5]}.mp4", None, None, None, a[3] - a[2]))
-    monkeypatch.setattr(pipeline.transcribe, "save_words", lambda *a: None)
     job = pipeline.Job(source=Path("v.mp4"), out_dir=tmp_path, clips=Options(count=2, min_len=20, max_len=30),
                        pick="ollama")
     pipeline.run(job, log=lambda _m: None, progress=progress)
