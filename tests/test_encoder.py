@@ -17,9 +17,9 @@ from clipwright.probe import ToolMissing
 OLD_DRIVER = """\
 [h264_nvenc @ 0000017f02a9c940] Driver does not support the required nvenc API version. Required: 13.1 Found: 13.0
 [h264_nvenc @ 0000017f02a9c940] The minimum required Nvidia driver for nvenc is 610.00 or newer
-[vost#0:0/h264_nvenc @ 0000017f02a9c6c0] [enc:h264_nvenc @ 0000017f029c7c00] Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height.
+[vost#0:0/h264_nvenc @ 0000017f02a9c6c0] [enc:h264_nvenc @ 0000017f029c7c00] Error while opening encoder
 [vf#0:0 @ 0000017f04a9cb00] Error sending frames to consumers: Function not implemented
-[out#0/null @ 0000017f02a6e4c0] Nothing was written into output file, because at least one of its streams received no packets.
+[out#0/null @ 0000017f02a6e4c0] Nothing was written into output file
 """
 
 
