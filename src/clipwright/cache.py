@@ -111,6 +111,14 @@ class AnalysisCache:
         except (KeyError, TypeError, ValueError):
             return None
 
+    def audio_silent(self) -> bool | None:
+        """Whether the saved loudness curve found the track silent, whatever its hop. None when no
+        curve is saved. Re-renders use it, they don't know the run's hop and don't need the curve."""
+        a = self.data.get("audio")
+        if not isinstance(a, dict) or not isinstance(a.get("silent"), bool):
+            return None
+        return bool(a["silent"])
+
     def put_audio(self, hop: float, db: list[float], silent: bool) -> None:
         self.data["audio"] = {"hop": hop, "db": [round(float(v), 2) for v in db], "silent": silent}
         self._changed.add("audio")

@@ -88,7 +88,10 @@ def test_rerender_takes_the_cuts_from_the_analysis_cache(tmp_path: Path, monkeyp
 def test_rerender_without_a_cache_has_no_cuts(tmp_path: Path):
     src = tmp_path / "v.mp4"
     src.write_bytes(b"not a video")
-    assert pipeline._saved_cuts(src) == []
+    assert pipeline._saved_cuts(pipeline._saved_analysis(src)) == []
+    # a source that's gone can't be fingerprinted, which is no cache either
+    assert pipeline._saved_analysis(tmp_path / "gone.mp4") is None
+    assert pipeline._saved_cuts(None) == []
 
 
 @pytest.mark.ffmpeg

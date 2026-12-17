@@ -702,12 +702,17 @@ def rerender_clip(manifest: Path, n: int, start: float, end: float, log: Log = p
         # otherwise ffprobe fails and all you get is its command line
         raise ValueError(f"the original video is gone ({source}), was it moved or renamed?")
     info = probe(source)
+    store = _saved_analysis(source)
+    if opts.normalize_audio and store is not None and store.audio_silent():
+        # a run from before #195 saved normalize_audio: true for a silent track, and every loudness
+        # pass on one ends in "nothing to normalize". Its cache knows the track is silent
+        opts = replace(opts, normalize_audio=False)
     # a hook quoted from the transcript is picked again from the new range, like run() picks it (#185)
     hook = clip_hook(entry, words or None, start, end) if opts.hook else None
     log(f"re-rendering {entry['file']}: {start:.1f}s - {end:.1f}s, {opts.layout} layout")
     try:
         r = _render_one(info, words, start, end, out_dir, base, opts, suffix=".tmp", log=log,
-                        hook=hook, cuts=_saved_cuts(source),
+                        hook=hook, cuts=_saved_cuts(store),
                         on_progress=lambda f: progress("render", f))
     except BaseException:
         for leftover in (f"{base}.tmp.mp4", f"{base}.tmp.ass", f"{base}.tmp.srt", f"{base}.tmp.jpg"):
@@ -789,13 +794,18 @@ def clip_hook(entry: dict[str, Any], words: Sequence[transcribe.Word] | None = N
     return entry.get("hook")
 
 
-def _saved_cuts(source: Path) -> list[float]:
-    """The source's scene cuts from its analysis cache, for re-renders (they have no Signals).
-    None saved (a --no-cache run, or the cache was deleted): no cuts, the camera pans as before."""
+def _saved_analysis(source: Path) -> cache.AnalysisCache | None:
+    """The source's analysis cache, for re-renders (they have no Signals). Empty when nothing is
+    saved (a --no-cache run, or the cache was deleted), None when the video can't be read."""
     try:
-        return cache.AnalysisCache(source).get_cuts(scenes.THRESHOLD, scenes.FPS) or []
+        return cache.AnalysisCache(source)
     except OSError:
-        return []
+        return None
+
+
+def _saved_cuts(store: cache.AnalysisCache | None) -> list[float]:
+    """The scene cuts in a source's analysis cache. None saved: no cuts, the camera pans as before."""
+    return (store.get_cuts(scenes.THRESHOLD, scenes.FPS) if store is not None else None) or []
 
 
 # in a run folder, next to manifest.json. Held for the whole read-render-write of a clip edit.
