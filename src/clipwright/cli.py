@@ -11,7 +11,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from . import __version__, copywriting, download, keywords, progressbar, speaker
+from . import __version__, copywriting, download, keywords, progressbar, speaker, transcribe
 from .captions import STYLES
 from .pipeline import Job, Progress, run
 from .platforms import PLATFORMS, aspect_for, lengths
@@ -178,6 +178,16 @@ def check_job_args(args: argparse.Namespace) -> str | None:
             return '--keywords needs at least one word, like --keywords "clutch,no way"'
     if args.keywords and args.no_captions:
         return "--keywords looks for words in the transcript, so it can't be used with --no-captions"
+    if not args.no_captions and getattr(args, "srt", None) is None:
+        # whisper only says so once it's loaded, after the audio decode and the scene scan, and in
+        # a folder run again for every video. An --srt run doesn't load it
+        if (err := transcribe.check_model(args.model)) is not None:
+            return f"--model {err}"
+        if args.language is not None:
+            try:
+                args.language = transcribe.check_language(args.language)
+            except ValueError as e:
+                return f"--language {e}"
     try:
         args.min_len, args.max_len = lengths(args.platform, args.min_len, args.max_len)
     except ValueError as e:
