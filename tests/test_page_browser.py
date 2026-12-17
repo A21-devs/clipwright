@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from clipwright import server, transcribe
+from clipwright import copywriting, server, transcribe
 from clipwright.pipeline import Job, RenderOptions
 from clipwright.server import App, make_server
 
@@ -298,3 +298,139 @@ def test_speaker_is_disabled_without_opencv_but_a_speaker_clip_still_shows_it(
         select = _rows(cards.nth(i))[2].locator("select")
         sync_api.expect(select).to_have_value(current)
         sync_api.expect(select.locator('option[value="speaker"]')).to_be_disabled()
+
+
+TITLE = "Señor's 3 clutch rounds, straight — no cuts"
+
+
+def fake_write_copy(asked: list[list[str]]) -> Callable[..., Any]:
+    """Stands in for the AI backend behind Write title: records the words it was given and answers
+    with a fixed title that isn't plain ASCII (the .txt it ends up in has to come back as UTF-8)."""
+    def fake(words: Any, backend: str, platform: str | None = None, model: str | None = None) -> Any:
+        asked.append([w.text for w in words])
+        return copywriting.PostCopy(TITLE, "Three rounds in a row, café included.", ["clutch", "über"])
+    return fake
+
+
+def run_with_hooks(job: Job, log: Callable[[str], None], progress: Callable[[str, float], None]) -> Path:
+    """fake_run as a --copy --hook run: every clip has a title, and the same title burned in as its hook."""
+    manifest = fake_run(job, log, progress)
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["copy"] = "ollama"
+    data["render"]["hook"] = True
+    for c in data["clips"]:
+        title = f"old title {c['file'][-6:-4]}"
+        c["copy"] = {"title": title, "description": "the first take", "hashtags": ["old"]}
+        c["hook"] = title
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    return manifest
+
+
+def hook_rerender(calls: list[tuple[int, float, float, str | None]]) -> Callable[..., dict[str, Any]]:
+    """recording_rerender that also burns the clip's current title in as its hook, as
+    pipeline.clip_hook picks it for a clip with a title."""
+    record = recording_rerender(calls)
+
+    def fake(manifest: Path, n: int, start: float, end: float, log: Callable[[str], None],
+             layout: str | None = None) -> dict[str, Any]:
+        record(manifest, n, start, end, log, layout)
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        entry = data["clips"][n - 1]
+        entry["hook"] = entry["copy"]["title"]
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        return dict(entry)
+    return fake
+
+
+def test_write_title_fills_the_card_in_place(page: Page, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    asked: list[list[str]] = []
+    monkeypatch.setattr(copywriting, "write_copy", fake_write_copy(asked))
+    page.select_option('select[name="copy"]', "ollama")  # the run had no --copy, so the form says which
+    card = start_job(page, tmp_path).nth(0)  # clip 1 runs 30-50s
+    card.evaluate("e => { e.dataset.probe = 'kept'; }")  # gone if the card is rebuilt
+    start_row, _, _ = _rows(card)
+    start_row.get_by_role("button", name="+1s").click()  # a trim waiting on Re-render
+    sync_api.expect(card.locator(".post")).to_be_empty()
+    write = card.get_by_role("button", name="Write title")
+
+    write.click()
+    sync_api.expect(card.locator(".post strong")).to_have_text(TITLE)
+    sync_api.expect(card.locator(".post span").first).to_have_text("Three rounds in a row, café included.")
+    sync_api.expect(card.locator(".post .tags")).to_have_text("#clutch #über")
+    links = card.locator(".files a")
+    sync_api.expect(links).to_have_text(["download mp4", "download srt", "download cover", "download text"])
+    assert links.nth(3).get_attribute("download") == "talk_clip01.txt"
+    sync_api.expect(card.get_by_role("button", name="Rewrite title")).to_be_enabled()
+    # the same element, with the trim still waiting on it
+    assert card.evaluate("e => e.dataset.probe") == "kept"
+    sync_api.expect(card.locator(".times")).to_have_text("0:31.0 - 0:50.0  (19.0s)  edited")
+    sync_api.expect(card.get_by_role("button", name="Re-render", exact=True)).to_be_enabled()
+    # written from the clip's saved range, not the trim that isn't rendered yet
+    assert asked == [[f"word{k}" for k in range(20)]]
+    # and a poll of the job afterwards doesn't rebuild it either
+    page.wait_for_timeout(1500)
+    assert page.locator("#clips article.clip").nth(0).evaluate("e => e.dataset.probe") == "kept"
+    sync_api.expect(page.locator("#clips article.clip").nth(1).locator(".files a")).to_have_count(3)
+
+
+def test_the_served_post_text_reads_back_as_utf8(page: Page, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(copywriting, "write_copy", fake_write_copy([]))
+    page.select_option('select[name="copy"]', "ollama")
+    card = start_job(page, tmp_path).nth(0)
+    card.get_by_role("button", name="Write title").click()
+    href = card.locator(".files a", has_text="download text").get_attribute("href")
+    assert href is not None
+    # opened on its own, as a click on the link without the download attribute would show it
+    page.goto(page.evaluate("href => new URL(href, location.origin).href", href))
+    assert page.evaluate("document.characterSet") == "UTF-8"
+    assert page.evaluate("document.contentType") == "text/plain"
+    text = page.locator("body").inner_text()
+    assert TITLE in text and "café included" in text and "#über" in text
+
+
+def test_a_rewritten_hook_title_asks_for_a_rerender_and_sends_the_current_range(
+        page: Page, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[int, float, float, str | None]] = []
+    monkeypatch.setattr(server, "run", run_with_hooks)
+    monkeypatch.setattr(server, "rerender_clip", hook_rerender(calls))
+    monkeypatch.setattr(copywriting, "write_copy", fake_write_copy([]))
+    cards = start_job(page, tmp_path)
+    card = cards.nth(1)  # clip 2 runs 60-80s
+    bodies = _posts(page)
+    sync_api.expect(card.locator(".post strong")).to_have_text("old title 02")
+    sync_api.expect(card.locator(".hook-note")).to_be_empty()  # the hook matches the title
+
+    card.get_by_role("button", name="Rewrite title").click()  # the form says off: the run's ollama
+    sync_api.expect(card.locator(".post strong")).to_have_text(TITLE)
+    note = card.locator(".hook-note")
+    sync_api.expect(note).to_contain_text("the hook in the video is out of date")
+    sync_api.expect(cards.nth(0).locator(".hook-note")).to_be_empty()  # only the rewritten clip
+    assert bodies == [{"copy": None}]
+
+    note.get_by_role("button", name="Re-render").click()
+    card = page.locator("#clips article.clip").nth(1)
+    sync_api.expect(card.locator(".hook-note")).to_be_empty()
+    sync_api.expect(card.locator(".times")).to_have_text("1:00.0 - 1:20.0  (20.0s)")
+    assert bodies[1:] == [{"start": 60, "end": 80}]
+    assert calls == [(2, 60, 80, None)]
+
+
+def test_the_hook_notes_rerender_takes_a_waiting_trim_along(page: Page, tmp_path: Path,
+                                                            monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[int, float, float, str | None]] = []
+    monkeypatch.setattr(server, "run", run_with_hooks)
+    monkeypatch.setattr(server, "rerender_clip", hook_rerender(calls))
+    monkeypatch.setattr(copywriting, "write_copy", fake_write_copy([]))
+    card = start_job(page, tmp_path).nth(0)  # clip 1 runs 30-50s
+    card.get_by_role("button", name="Rewrite title").click()
+    note = card.locator(".hook-note")
+    sync_api.expect(note).to_contain_text("out of date")
+    _, end_row, _ = _rows(card)
+    end_row.get_by_role("button", name="-1s").click()
+    end_row.get_by_role("button", name="-1s").click()
+
+    note.get_by_role("button", name="Re-render").click()
+    card = page.locator("#clips article.clip").nth(0)
+    sync_api.expect(card.locator(".times")).to_have_text("0:30.0 - 0:48.0  (18.0s)")
+    sync_api.expect(card.locator(".hook-note")).to_be_empty()
+    assert calls == [(1, 30, 48, None)]
