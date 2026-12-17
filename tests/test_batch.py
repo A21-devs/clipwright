@@ -60,6 +60,44 @@ def test_folder_clips_every_video_and_skips_done_ones(tmp_path: Path, monkeypatc
     assert "failed: b.mkv: no clips found" in out.err and "c.mp4: already has clips" in out.err
 
 
+def test_a_stopped_json_folder_run_still_prints_what_finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                              capsys: pytest.CaptureFixture[str]):
+    for name in ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]:
+        (tmp_path / name).write_bytes(b"x")
+    calls: list[Path] = []
+    done = fake_run(calls, fail={"b.mp4"})
+    # a already has clips from an earlier run
+    (tmp_path / "a_shorts").mkdir()
+    (tmp_path / "a_shorts" / "manifest.json").write_text(json.dumps({"source": str((tmp_path / "a.mp4").resolve())}))
+
+    def run(job: pipeline.Job, log: Any = print, progress: Any = None) -> Path:
+        if job.source.name == "d.mp4":
+            calls.append(job.source)
+            raise KeyboardInterrupt
+        return done(job, log, progress)
+
+    monkeypatch.setattr(cli, "run", run)
+    assert cli.main([str(tmp_path), "--no-captions", "--no-progress", "--json"]) == cli.STOPPED
+    assert [p.name for p in calls] == ["b.mp4", "c.mp4", "d.mp4"]
+    out = capsys.readouterr()
+    result = json.loads(out.out)  # stdout is only the summary
+    assert [Path(d["video"]).name for d in result["done"]] == ["c.mp4"]
+    assert Path(result["done"][0]["manifest"]) == tmp_path / "c_shorts" / "manifest.json"
+    assert (result["skipped"], result["failed"]) == (1, 1)
+    # the same path as the done entries give, so a script can match them up
+    assert result["stopped"] == str(tmp_path / "d.mp4")
+    assert out.err.endswith("stopped at d.mp4 (1 done, 1 skipped, 1 failed before it)\n")
+    assert "Traceback" not in out.err
+
+
+def test_a_finished_json_folder_run_has_no_stopped_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                      capsys: pytest.CaptureFixture[str]):
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    monkeypatch.setattr(cli, "run", fake_run([]))
+    assert cli.main([str(tmp_path), "--no-captions", "--no-progress", "--json"]) == 0
+    assert set(json.loads(capsys.readouterr().out)) == {"done", "skipped", "failed"}
+
+
 def test_folder_rejects_one_srt(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     (tmp_path / "a.mp4").write_bytes(b"x")
     srt = tmp_path / "a.srt"

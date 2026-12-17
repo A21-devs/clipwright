@@ -397,7 +397,11 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progre
             manifest = run(job_from_args(args, video, out_dir, srt), log=log,
                            progress=bar.progress if bar is not None else _no_progress)
         except KeyboardInterrupt:
-            # stops the whole folder, it isn't one failed video to move on from
+            # stops the whole folder, it isn't one failed video to move on from. A script reading
+            # --json still gets what finished before it, whose clips are there to use
+            if args.json:
+                print(json.dumps({"done": done, "skipped": skipped, "failed": failed, "stopped": str(video)},
+                                 indent=2))
             return _stopped(bar, f"stopped at {video.name} ({len(done)} done, {skipped} skipped, "
                                  f"{failed} failed before it)")
         except ToolMissing as e:
