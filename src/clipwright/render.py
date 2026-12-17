@@ -83,7 +83,7 @@ def encoder_error(name: str) -> str | None:
     own = [line.split("] ", 1)[1].strip() for line in proc.stderr.splitlines()
            if line.startswith(f"[{name} @") and "] " in line]
     lines = own or [line.strip() for line in proc.stderr.splitlines() if line.strip()]
-    return " ".join(lines[:2]) or f"ffmpeg exited with {proc.returncode}"
+    return "; ".join(lines[:2]) or f"ffmpeg exited with {proc.returncode}"
 
 
 def encoder_works(name: str) -> bool:

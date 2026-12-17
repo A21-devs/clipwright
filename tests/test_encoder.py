@@ -46,7 +46,7 @@ def _ffmpeg_says(monkeypatch: pytest.MonkeyPatch, code: int, stderr: str, listed
 def test_encoder_error_keeps_the_encoders_own_lines(monkeypatch: pytest.MonkeyPatch):
     _ffmpeg_says(monkeypatch, 127, OLD_DRIVER)
     assert render.encoder_error("h264_nvenc") == (
-        "Driver does not support the required nvenc API version. Required: 13.1 Found: 13.0 "
+        "Driver does not support the required nvenc API version. Required: 13.1 Found: 13.0; "
         "The minimum required Nvidia driver for nvenc is 610.00 or newer")
     assert not render.encoder_works("h264_nvenc")
 
