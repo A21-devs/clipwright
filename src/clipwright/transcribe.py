@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import functools
+import importlib.util
 import json
 import logging
 import os
@@ -62,6 +64,63 @@ Fraction = Callable[[float], None]
 MODEL_MB = {"tiny": 75, "tiny.en": 75, "base": 145, "base.en": 145, "small": 485, "small.en": 485,
             "medium": 1530, "medium.en": 1530, "large-v1": 3090, "large-v2": 3090, "large-v3": 3090,
             "large": 3090, "turbo": 1620, "large-v3-turbo": 1620}
+
+
+@functools.cache
+def _whisper_list(module: str, name: str) -> tuple[str, ...] | None:
+    """A literal list (or a dict's keys) from faster-whisper's source: `_MODELS` in utils.py
+    (what available_models() returns) and `_LANGUAGE_CODES` in tokenizer.py. Read with ast
+    instead of imported: importing any of faster-whisper loads all of it, ctranslate2 and PyAV
+    included, about 1.2s, which a run whose transcript is cached never needs. None when
+    faster-whisper isn't installed or the name isn't a plain literal there any more."""
+    loaded = sys.modules.get(f"faster_whisper.{module}")
+    if loaded is not None and isinstance(value := getattr(loaded, name, None), dict | tuple | list):
+        return tuple(str(v) for v in value)
+    try:
+        spec = importlib.util.find_spec("faster_whisper")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    try:
+        tree = ast.parse((Path(next(iter(spec.submodule_search_locations))) / f"{module}.py")
+                         .read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return None
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                return None
+            if isinstance(value, dict | tuple | list) and all(isinstance(v, str) for v in value):
+                return tuple(value)
+            return None
+    return None
+
+
+def check_model(name: str) -> str | None:
+    """Why faster-whisper wouldn't load `name`, or None when it would: one of its model sizes, a
+    local model folder, or a Hugging Face repo id ("org/model", which it downloads). Also None
+    when its list can't be read (faster-whisper missing: the run reports that on its own). For
+    checking before a run, whisper itself only says so once the audio is decoded and the scenes
+    are scanned."""
+    sizes = _whisper_list("utils", "_MODELS")
+    if sizes is None or name in sizes or "/" in name or Path(name).is_dir():
+        return None
+    return f"{name!r} isn't a whisper model (one of {', '.join(sizes)}, a model folder or a Hugging Face repo id)"
+
+
+def check_language(code: str) -> str:
+    """`code` the way whisper takes it, lowercase (it refuses "EN"), or ValueError when whisper
+    doesn't know it. Unchecked when its list can't be read."""
+    codes = _whisper_list("tokenizer", "_LANGUAGE_CODES")
+    if codes is None:
+        return code
+    low = code.strip().lower()
+    if low in codes:
+        return low
+    raise ValueError(f"{code!r} isn't a language code whisper knows (one of {', '.join(codes)})")
 
 
 def ensure_model(model_size: str, log: Callable[[str], None]) -> str:

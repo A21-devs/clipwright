@@ -34,6 +34,7 @@ Changed:
 - The whisper model load and its first download are logged (#127), without huggingface_hub's symlink and token notices (#201)
 
 Fixed:
+- A wrong `--language` or `--model` was only reported once whisper loaded, after the audio decode and the scene scan, and in a folder run once per video. The CLI now checks both against faster-whisper's own lists before opening any video and exits 2, without importing faster-whisper for it. `--language EN` is taken as `en` instead of failing (#256)
 - When moving a follow or speaker clip's scene cuts onto their real frames failed, the reframes stayed up to 0.1s off the cuts with nothing said. The run log now says how many cuts it couldn't place (#219)
 - Speech clips came out around -15 LUFS instead of -14: the gain corrections crept up on the limiter and ran out of passes. They now step along the measured slope and land within 0.5 dB in four passes on the TTS test clips (#198)
 - Clips were picked from the end of the audio track when it runs on past the last frame (#193)
