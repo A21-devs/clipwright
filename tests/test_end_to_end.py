@@ -258,3 +258,37 @@ def test_a_silent_track_skips_the_loudness_passes(tmp_path: Path, monkeypatch: p
     assert clip.has_audio
     rerender_clip(path, 1, data["clips"][0]["start"] + 1, data["clips"][0]["end"], log=logs.append)
     assert calls == []
+
+
+def test_a_rerender_of_an_old_silent_run_skips_the_loudness_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # runs from before #195 saved normalize_audio: true for a silent track. Their analysis cache
+    # knows it's silent, so a re-render doesn't measure it (#247). Without a cache it still does
+    from clipwright import cache, render
+    from clipwright.pipeline import rerender_clip
+
+    calls: list[tuple[float, float]] = []
+    real = render.measure
+
+    def counting(info: Any, start: float, end: float, *args: Any, **kwargs: Any) -> float | None:
+        calls.append((start, end))
+        return real(info, start, end, *args, **kwargs)
+
+    monkeypatch.setattr(render, "measure", counting)
+    src = tmp_path / "silent.mp4"
+    frozen_after(src, 50, 60)
+    job = Job(source=src, out_dir=tmp_path / "out", clips=Options(count=1, min_len=15, max_len=25),
+              render=RenderOptions(encoder="libx264"), captions=False)
+    path = run(job, log=lambda _m: None)
+    assert cache.AnalysisCache(src).audio_silent() is True
+    data = json.loads(path.read_text())
+    data["render"]["normalize_audio"] = True  # what the run would have saved before #195
+    path.write_text(json.dumps(data))
+    clip = data["clips"][0]
+
+    rerender_clip(path, 1, clip["start"] + 1, clip["end"], log=lambda _m: None)
+    assert calls == []
+    assert probe(path.parent / clip["file"]).has_audio
+
+    cache.cache_path(src).unlink()  # a --no-cache run from before has nothing to go by
+    rerender_clip(path, 1, clip["start"], clip["end"], log=lambda _m: None)
+    assert len(calls) == 1

@@ -213,3 +213,27 @@ def test_pauses_from_other_rules_are_dropped_when_new_ones_are_saved(video: Path
     c.put_pauses("0.05|0.5|55|r2", [(1.5, 2.0)])
     assert c.save()
     assert set(json.loads(cache_path(video).read_text(encoding="utf-8"))["pauses"]) == {"0.05|0.5|55|r2"}
+
+
+def test_audio_silent_is_read_whatever_the_hop(tmp_path: Path):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    c = AnalysisCache(video)
+    assert c.audio_silent() is None  # nothing saved yet
+    c.put_audio(0.5, [-90.0, -90.0], silent=True)
+    c.save()
+    again = AnalysisCache(video)
+    assert again.get_audio(0.25) is None  # the curve is per hop
+    assert again.audio_silent() is True
+    again.put_audio(0.25, [-20.0], silent=False)
+    assert again.audio_silent() is False
+
+
+def test_audio_silent_ignores_a_damaged_entry(tmp_path: Path):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    c = AnalysisCache(video)
+    c.data["audio"] = {"hop": 0.5, "db": [], "silent": "yes"}
+    assert c.audio_silent() is None
+    c.data["audio"] = ["not", "a", "dict"]
+    assert c.audio_silent() is None
