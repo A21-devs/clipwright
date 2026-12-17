@@ -368,9 +368,9 @@ def test_write_title_fills_the_card_in_place(page: Page, tmp_path: Path, monkeyp
     # written from the clip's saved range, not the trim that isn't rendered yet
     assert asked == [[f"word{k}" for k in range(20)]]
     # the next poll gets the manifest with the title in it, and doesn't rebuild the cards for it.
-    # A finished job isn't polled on a timer, so run one the way the page does
+    # A finished job isn't polled on a timer, so run one the way the page does. poll() is async and
+    # evaluate waits for its promise, so the cards are redrawn (or not) by the time it returns
     page.evaluate("poll()")
-    page.wait_for_load_state("networkidle")
     card = page.locator("#clips article.clip").nth(0)
     assert card.evaluate("e => e.dataset.probe") == "kept"
     sync_api.expect(card.locator(".times")).to_have_text("0:31.0 - 0:50.0  (19.0s)  edited")
