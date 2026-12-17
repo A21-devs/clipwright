@@ -80,15 +80,17 @@ def test_a_list_that_isnt_a_literal_any_more_skips_the_check(whisper_source: Pat
     assert transcribe.check_language("xx") == "xx"
 
 
-def test_lists_match_the_installed_faster_whisper():
+def test_lists_match_the_installed_faster_whisper(monkeypatch: pytest.MonkeyPatch):
     utils = pytest.importorskip("faster_whisper.utils")
     tokenizer = pytest.importorskip("faster_whisper.tokenizer")
     transcribe._whisper_list.cache_clear()
     for name in ("faster_whisper", "faster_whisper.utils", "faster_whisper.tokenizer"):
-        sys.modules.pop(name)  # read from the source, as a run that hasn't loaded whisper does
+        # read from the source, as a run that hasn't loaded whisper does. Put back afterwards
+        monkeypatch.delitem(sys.modules, name)
     try:
         assert transcribe._whisper_list("utils", "_MODELS") == tuple(utils.available_models())
         assert transcribe._whisper_list("tokenizer", "_LANGUAGE_CODES") == tuple(tokenizer._LANGUAGE_CODES)
+        assert "faster_whisper" not in sys.modules
     finally:
         transcribe._whisper_list.cache_clear()
 
