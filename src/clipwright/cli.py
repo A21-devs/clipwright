@@ -11,7 +11,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from . import __version__, copywriting, download, keywords, progressbar, speaker, transcribe
+from . import __version__, copywriting, download, keywords, progressbar, render, speaker, transcribe
 from .captions import STYLES
 from .pipeline import Job, Progress, run
 from .platforms import PLATFORMS, aspect_for, lengths
@@ -61,7 +61,8 @@ def add_job_args(p: argparse.ArgumentParser) -> None:
                         f"{copywriting.DEFAULT_OLLAMA_MODEL}, openai default $CLIPWRIGHT_OPENAI_MODEL)")
     p.add_argument("--model", default="small", help="whisper model size (tiny, base, small, medium, large-v3)")
     p.add_argument("--language", help="force a language code like en (default: auto detect)")
-    p.add_argument("--encoder", default="auto", help="auto, h264_nvenc or libx264")
+    p.add_argument("--encoder", default="auto", choices=render.ENCODERS,
+                   help="auto (NVENC when it runs here, else libx264), h264_nvenc or libx264")
     p.add_argument("--no-cache", action="store_true",
                    help="analyze the video from scratch and don't save <video>.clipwright.json next to it (normally "
                         "the loudness, scene cuts and transcript are saved there so re-runs skip them)")
@@ -188,6 +189,15 @@ def check_job_args(args: argparse.Namespace) -> str | None:
                 args.language = transcribe.check_language(args.language)
             except ValueError as e:
                 return f"--language {e}"
+    if args.encoder == "h264_nvenc":
+        # auto tests it before using it, a forced one would only fail at the first clip, after
+        # the whole analysis, with ffmpeg's error
+        try:
+            why = render.encoder_error("h264_nvenc")
+        except ToolMissing:
+            why = None  # no ffmpeg at all: the run says so, with the install hint
+        if why is not None:
+            return f"--encoder h264_nvenc doesn't run on this machine ({why}). Use --encoder auto or libx264"
     try:
         args.min_len, args.max_len = lengths(args.platform, args.min_len, args.max_len)
     except ValueError as e:

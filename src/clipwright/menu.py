@@ -70,7 +70,6 @@ INVERTED = {"no_captions", "no_cache"}
 # free-text options that really have a short list of sensible values (from their help text)
 EXTRA_CHOICES = {
     "model": ("tiny", "base", "small", "medium", "large-v3"),
-    "encoder": ("auto", "h264_nvenc", "libx264"),
 }
 
 VIDEO_TYPES = "*.mp4 *.mkv *.mov *.webm *.avi *.flv *.m4v *.ts"

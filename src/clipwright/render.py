@@ -59,19 +59,35 @@ def has_encoder(name: str) -> bool:
     return f" {name} " in out.stdout
 
 
+# what --encoder takes: the H.264 encoders the command builder knows how to drive
+ENCODERS = ("auto", "h264_nvenc", "libx264")
+
+
 @functools.cache
-def encoder_works(name: str) -> bool:
-    """Being listed by `ffmpeg -encoders` doesn't mean it runs: NVENC is compiled into most Windows
-    builds but fails on machines without an NVIDIA GPU or with an older driver. Encode a few
-    frames to find out for real."""
+def encoder_error(name: str) -> str | None:
+    """Why `name` can't encode on this machine, or None when it can. Being listed by
+    `ffmpeg -encoders` doesn't mean it runs: NVENC is compiled into most Windows builds but fails
+    on machines without an NVIDIA GPU or with an older driver. Encode a few frames to find out
+    for real."""
     if not has_encoder(name):
-        return False
+        return f"this ffmpeg has no {name} encoder"
     proc = subprocess.run(
         [require("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.2",
          "-c:v", name, "-f", "null", "-"],
         capture_output=True, text=True,
     )
-    return proc.returncode == 0
+    if proc.returncode == 0:
+        return None
+    # the encoder's own lines say why ("Driver does not support the required nvenc API version...",
+    # "No capable devices found"), the rest is ffmpeg's generic fallout from it
+    own = [line.split("] ", 1)[1].strip() for line in proc.stderr.splitlines()
+           if line.startswith(f"[{name} @") and "] " in line]
+    lines = own or [line.strip() for line in proc.stderr.splitlines() if line.strip()]
+    return " ".join(lines[:2]) or f"ffmpeg exited with {proc.returncode}"
+
+
+def encoder_works(name: str) -> bool:
+    return encoder_error(name) is None
 
 
 def pick_encoder(requested: str) -> str:
