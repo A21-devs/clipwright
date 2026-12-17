@@ -60,6 +60,91 @@ def test_folder_clips_every_video_and_skips_done_ones(tmp_path: Path, monkeypatc
     assert "failed: b.mkv: no clips found" in out.err and "c.mp4: already has clips" in out.err
 
 
+def test_a_stopped_json_folder_run_still_prints_what_finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                              capsys: pytest.CaptureFixture[str]):
+    for name in ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]:
+        (tmp_path / name).write_bytes(b"x")
+    calls: list[Path] = []
+    done = fake_run(calls, fail={"b.mp4"})
+    # a already has clips from an earlier run
+    (tmp_path / "a_shorts").mkdir()
+    (tmp_path / "a_shorts" / "manifest.json").write_text(json.dumps({"source": str((tmp_path / "a.mp4").resolve())}))
+
+    def run(job: pipeline.Job, log: Any = print, progress: Any = None) -> Path:
+        if job.source.name == "d.mp4":
+            calls.append(job.source)
+            raise KeyboardInterrupt
+        return done(job, log, progress)
+
+    monkeypatch.setattr(cli, "run", run)
+    assert cli.main([str(tmp_path), "--no-captions", "--no-progress", "--json"]) == cli.STOPPED
+    assert [p.name for p in calls] == ["b.mp4", "c.mp4", "d.mp4"]
+    out = capsys.readouterr()
+    result = json.loads(out.out)  # stdout is only the summary
+    assert [Path(d["video"]).name for d in result["done"]] == ["c.mp4"]
+    assert Path(result["done"][0]["manifest"]) == tmp_path / "c_shorts" / "manifest.json"
+    assert (result["skipped"], result["failed"]) == (1, 1)
+    # the same path as the done entries give, so a script can match them up
+    assert result["stopped"] == str(tmp_path / "d.mp4")
+    assert out.err.endswith("stopped at d.mp4 (1 done, 1 skipped, 1 failed before it)\n")
+    assert "Traceback" not in out.err
+
+
+def test_a_stop_while_skipping_done_videos_still_prints_the_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                    capsys: pytest.CaptureFixture[str]):
+    # a watch-style folder where most videos already have clips spends its time in the skip check
+    from clipwright import watch
+
+    for name in ["a.mp4", "b.mp4", "c.mp4"]:
+        (tmp_path / name).write_bytes(b"x")
+    real = watch.already_done
+
+    def done_until_c(video: Path, out_dir: Path) -> bool:
+        if video.name == "c.mp4":
+            raise KeyboardInterrupt
+        return video.name == "a.mp4" or real(video, out_dir)
+
+    monkeypatch.setattr(watch, "already_done", done_until_c)
+    monkeypatch.setattr(cli, "run", fake_run([]))
+    assert cli.main([str(tmp_path), "--no-captions", "--no-progress", "--json"]) == cli.STOPPED
+    out = capsys.readouterr()
+    result = json.loads(out.out)
+    assert [Path(d["video"]).name for d in result["done"]] == ["b.mp4"]
+    assert (result["skipped"], result["failed"], result["stopped"]) == (1, 0, str(tmp_path / "c.mp4"))
+    assert out.err.endswith("stopped at c.mp4 (1 done, 1 skipped, 0 failed before it)\n")
+
+
+def test_a_stop_between_videos_names_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                          capsys: pytest.CaptureFixture[str]):
+    # after a video is counted as done, before the next one is looked at: none was cut short
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    (tmp_path / "b.mp4").write_bytes(b"x")
+    real_log: list[str] = []
+
+    def log(msg: str) -> None:
+        real_log.append(msg)
+        if msg.startswith("done:"):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "run", fake_run([]))
+    args = cli.build_parser().parse_args([str(tmp_path), "--no-captions", "--json"])
+    args.video = Path(args.video)
+    assert cli.batch_main(args, log) == cli.STOPPED
+    out = capsys.readouterr()
+    result = json.loads(out.out)
+    assert [Path(d["video"]).name for d in result["done"]] == ["a.mp4"]
+    assert result["stopped"] is None
+    assert out.err.endswith("stopped (1 done, 0 skipped, 0 failed before it)\n")
+
+
+def test_a_finished_json_folder_run_has_no_stopped_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                      capsys: pytest.CaptureFixture[str]):
+    (tmp_path / "a.mp4").write_bytes(b"x")
+    monkeypatch.setattr(cli, "run", fake_run([]))
+    assert cli.main([str(tmp_path), "--no-captions", "--no-progress", "--json"]) == 0
+    assert set(json.loads(capsys.readouterr().out)) == {"done", "skipped", "failed"}
+
+
 def test_folder_rejects_one_srt(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     (tmp_path / "a.mp4").write_bytes(b"x")
     srt = tmp_path / "a.srt"

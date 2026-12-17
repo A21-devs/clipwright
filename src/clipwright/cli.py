@@ -385,35 +385,50 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progre
         return 2
     done: list[dict[str, object]] = []
     failed = skipped = 0
-    for n, video in enumerate(videos, 1):
-        out_dir = watch.out_dir_for(video, args.out)
-        if watch.already_done(video, out_dir):
-            log(f"({n}/{len(videos)}) {video.name}: already has clips, skipping")
-            skipped += 1
-            continue
-        log(f"({n}/{len(videos)}) {video.name}")
-        srt = None if args.no_captions else sidecar(video)
-        try:
-            manifest = run(job_from_args(args, video, out_dir, srt), log=log,
-                           progress=bar.progress if bar is not None else _no_progress)
-        except KeyboardInterrupt:
-            # stops the whole folder, it isn't one failed video to move on from
-            return _stopped(bar, f"stopped at {video.name} ({len(done)} done, {skipped} skipped, "
-                                 f"{failed} failed before it)")
-        except ToolMissing as e:
-            _error(str(e), bar)
-            return 3
-        except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as e:
-            if bar is not None:
-                bar.finish()  # its bar would otherwise come back under every later log line
-            failed += 1
-            log(f"failed: {video.name}: {str(e).splitlines()[0] if str(e) else type(e).__name__}\n")
-            continue
-        done.append({"video": str(video), "manifest": str(manifest)})
-        log(f"done: {manifest.parent}\n")
+
+    def summary(**extra: object) -> str:
+        return json.dumps({"done": done, "skipped": skipped, "failed": failed, **extra}, indent=2)
+
+    # the video being looked at and not counted yet as done, skipped or failed, for a stop
+    current: Path | None = None
+    try:
+        for n, video in enumerate(videos, 1):
+            current = video
+            out_dir = watch.out_dir_for(video, args.out)
+            if watch.already_done(video, out_dir):
+                skipped += 1
+                current = None
+                log(f"({n}/{len(videos)}) {video.name}: already has clips, skipping")
+                continue
+            log(f"({n}/{len(videos)}) {video.name}")
+            srt = None if args.no_captions else sidecar(video)
+            try:
+                manifest = run(job_from_args(args, video, out_dir, srt), log=log,
+                               progress=bar.progress if bar is not None else _no_progress)
+            except ToolMissing as e:
+                _error(str(e), bar)
+                return 3
+            except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as e:
+                if bar is not None:
+                    bar.finish()  # its bar would otherwise come back under every later log line
+                failed += 1
+                current = None
+                log(f"failed: {video.name}: {str(e).splitlines()[0] if str(e) else type(e).__name__}\n")
+                continue
+            done.append({"video": str(video), "manifest": str(manifest)})
+            current = None
+            log(f"done: {manifest.parent}\n")
+    except KeyboardInterrupt:
+        # Ctrl+C anywhere in the loop (a run, or skipping a folder of done videos) stops the whole
+        # folder, it isn't one failed video to move on from. A script reading --json still gets
+        # what finished before it, whose clips are there to use. `stopped` is null between videos
+        if args.json:
+            print(summary(stopped=str(current) if current else None))
+        where = f" at {current.name}" if current else ""
+        return _stopped(bar, f"stopped{where} ({len(done)} done, {skipped} skipped, {failed} failed before it)")
     log(f"{len(done)} done, {skipped} skipped, {failed} failed")
     if args.json:
-        print(json.dumps({"done": done, "skipped": skipped, "failed": failed}, indent=2))
+        print(summary())
     return 1 if failed else 0
 
 
