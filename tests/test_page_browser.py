@@ -367,9 +367,14 @@ def test_write_title_fills_the_card_in_place(page: Page, tmp_path: Path, monkeyp
     sync_api.expect(card.get_by_role("button", name="Re-render", exact=True)).to_be_enabled()
     # written from the clip's saved range, not the trim that isn't rendered yet
     assert asked == [[f"word{k}" for k in range(20)]]
-    # and a poll of the job afterwards doesn't rebuild it either
-    page.wait_for_timeout(1500)
-    assert page.locator("#clips article.clip").nth(0).evaluate("e => e.dataset.probe") == "kept"
+    # the next poll gets the manifest with the title in it, and doesn't rebuild the cards for it.
+    # A finished job isn't polled on a timer, so run one the way the page does
+    page.evaluate("poll()")
+    page.wait_for_load_state("networkidle")
+    card = page.locator("#clips article.clip").nth(0)
+    assert card.evaluate("e => e.dataset.probe") == "kept"
+    sync_api.expect(card.locator(".times")).to_have_text("0:31.0 - 0:50.0  (19.0s)  edited")
+    sync_api.expect(card.locator(".post strong")).to_have_text(TITLE)
     sync_api.expect(page.locator("#clips article.clip").nth(1).locator(".files a")).to_have_count(3)
 
 
