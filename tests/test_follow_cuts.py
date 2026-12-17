@@ -334,7 +334,8 @@ def test_a_cached_follow_run_reframes_on_the_same_cuts(tmp_path: Path, monkeypat
 
     # and a re-render of the cached run reads them from the cache too, and reframes there again
     calls.clear()
-    rerender_clip(cached, 1, s2 + 0.5, e2, log=lambda _m: None)
+    # a range of its own around the cut, so this doesn't depend on what the picker chose
+    rerender_clip(cached, 1, 1.0, 11.0, log=lambda _m: None)
     assert calls[0][2] == cuts
-    assert _steps(calls[0][3], s2 + 0.5) == steps
+    assert _steps(calls[0][3], 1.0) == steps
     assert len(scans) == 1
