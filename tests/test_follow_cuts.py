@@ -1,6 +1,7 @@
 """--layout follow reframes on the source's scene cuts, through run() and re-renders (#53)."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -281,3 +282,63 @@ def test_failed_refine_is_logged_and_the_clip_still_renders(tmp_path: Path, monk
     lines.clear()
     render.render(info, 6.0, 11.0, out, opts, cuts=[5.0], log=lines.append)
     assert lines == []
+
+
+def _steps(crop: str | None, start: float) -> list[float]:
+    """The source times where a follow crop steps (a reframe at a cut), from the x expression
+    render() returns: centre_expr writes each step as `gte(t,<clip time>)`."""
+    assert crop is not None
+    return [round(start + float(t), 3) for t in re.findall(r"gte\(t,([0-9.]+)\)", crop)]
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_cached_follow_run_reframes_on_the_same_cuts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # the cached-run end-to-end test renders with blur, which doesn't use cuts (#254). A follow run
+    # from the cache has to reframe at the same source times as the fresh one, without scanning.
+    # make_video(cuts=True) has cuts, but its shots keep the focus in the middle, so a follow
+    # crop never steps there: the box video jumps from the left to the right at its cut
+    src = tmp_path / "box.mp4"
+    _box_cut_video(src, cut=5.0333)  # 12s, cut between two 5 fps samples
+    calls: list[tuple[float, float, list[float], str | None]] = []
+    real = pipeline.render
+
+    def spy(info: MediaInfo, start: float, end: float, *a: object, **k: object) -> str | None:
+        crop = real(info, start, end, *a, **k)  # type: ignore[arg-type]
+        calls.append((start, end, list(k.get("cuts", ())), crop))  # type: ignore[call-overload]
+        return crop
+
+    monkeypatch.setattr(pipeline, "render", spy)
+    scans: list[Path] = []
+    real_scan = scenes.scan
+    monkeypatch.setattr(scenes, "scan", lambda path, *a, **k: scans.append(path) or real_scan(path, *a, **k))
+
+    def follow_run(out: str) -> Path:
+        job = Job(source=src, out_dir=tmp_path / out, clips=Options(count=1, min_len=10, max_len=12),
+                  render=RenderOptions(layout="follow", encoder="libx264", normalize_audio=False), captions=False)
+        return run(job, log=lambda _m: None)
+
+    follow_run("fresh")
+    assert len(scans) == 1
+    cuts = cache.AnalysisCache(src).get_cuts(scenes.THRESHOLD, scenes.FPS)
+    assert cuts == [5.0]  # as the scan found it, on its 0.2s grid
+    cached = follow_run("cached")
+    assert len(scans) == 1  # the second run's cuts came from the cache
+
+    (s1, e1, cuts1, crop1), (s2, e2, cuts2, crop2) = calls
+    assert cuts1 == cuts2 == cuts
+    # while #152 is open a cached run can pick a range a little off the fresh one, so the reframes
+    # are compared on the source's clock
+    assert clip_cuts(cuts, s1, e1) and clip_cuts(cuts, s2, e2)
+    steps = _steps(crop1, s1)
+    assert steps == _steps(crop2, s2)
+    # one step, on the cut moved onto its real frame: between frame 150 (old shot, 5.0s) and 151
+    assert len(steps) == 1 and 5.0 < steps[0] < 151 / 30
+
+    # and a re-render of the cached run reads them from the cache too, and reframes there again
+    calls.clear()
+    # a range of its own around the cut, so this doesn't depend on what the picker chose
+    rerender_clip(cached, 1, 1.0, 11.0, log=lambda _m: None)
+    assert calls[0][2] == cuts
+    assert _steps(calls[0][3], 1.0) == steps
+    assert len(scans) == 1
