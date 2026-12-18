@@ -175,6 +175,32 @@ def test_parse_job_rejects(video: Path, patch: dict[str, Any], msg: str):
         parse_job({"video": str(video), **patch})
 
 
+def test_parse_job_checks_the_whisper_model_before_the_run(video: Path, monkeypatch: pytest.MonkeyPatch):
+    # faster-whisper's list (#256), not read from an install here: CI's test env doesn't have it
+    from clipwright import transcribe
+    monkeypatch.setattr(transcribe, "_whisper_list", lambda module, name: ("tiny", "small", "large-v3"))
+    with pytest.raises(BadRequest, match=r"model 'smal' isn't a whisper model \(one of tiny, small, large-v3\)$"):
+        parse_job({"video": str(video), "model": "smal"})
+    assert parse_job({"video": str(video), "model": "large-v3"}).whisper_model == "large-v3"
+    # a folder name that happens to exist is still refused: the page and the MCP tool take sizes only
+    (video.parent / "mymodel").mkdir()
+    monkeypatch.chdir(video.parent)
+    with pytest.raises(BadRequest, match="model .mymodel. isn.t a whisper model"):
+        parse_job({"video": str(video), "model": "mymodel"})
+    # without captions whisper never loads, so the model doesn't matter
+    assert not parse_job({"video": str(video), "model": "smal", "captions": False}).captions
+    # nor with a .srt next to the video, which is used instead
+    srt = video.with_suffix(".srt")
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nhello\n", encoding="utf-8")
+    assert parse_job({"video": str(video), "model": "smal"}).srt == srt
+
+
+def test_parse_job_skips_the_model_check_without_faster_whisper(video: Path, monkeypatch: pytest.MonkeyPatch):
+    from clipwright import transcribe
+    monkeypatch.setattr(transcribe, "_whisper_list", lambda module, name: None)
+    assert parse_job({"video": str(video), "model": "smal"}).whisper_model == "smal"
+
+
 # --- ranges ---
 
 @pytest.mark.parametrize(("header", "expected"), [

@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from . import copywriting, download, folderlock, keywords
+from . import copywriting, download, folderlock, keywords, transcribe
 from .captions import STYLES
 from .pipeline import (
     EDIT_LOCK,
@@ -251,6 +251,11 @@ def parse_job(body: dict[str, Any]) -> Job:
     model = body.get("model", "small")
     if not isinstance(model, str) or not MODEL_NAME.fullmatch(model):
         raise BadRequest("model must be a whisper model name like small or large-v3")
+    srt = sidecar(src) if captions and url is None else None
+    if captions and srt is None and (err := transcribe.check_model(model, paths=False)) is not None:
+        # whisper would only refuse it once it's loaded, after the audio decode and the scene scan.
+        # With a .srt next to the video it's never loaded
+        raise BadRequest(f"model {err}")
     out = body.get("out")
     if out is not None and not isinstance(out, str):
         raise BadRequest("out must be a folder path")
@@ -264,7 +269,7 @@ def parse_job(body: dict[str, Any]) -> Job:
         render=RenderOptions(layout=layout, jumpcut=jump, aspect=aspect, caption_style=caption_style, hook=hook),
         captions=captions,
         whisper_model=model,
-        srt=sidecar(src) if captions and url is None else None,
+        srt=srt,
         platform=platform,
         url=url,
         pick=pick,

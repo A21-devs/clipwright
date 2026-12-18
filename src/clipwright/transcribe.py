@@ -99,16 +99,18 @@ def _whisper_list(module: str, name: str) -> tuple[str, ...] | None:
     return None
 
 
-def check_model(name: str) -> str | None:
+def check_model(name: str, paths: bool = True) -> str | None:
     """Why faster-whisper wouldn't load `name`, or None when it would: one of its model sizes, a
     local model folder, or a Hugging Face repo id ("org/model", which it downloads). Also None
     when its list can't be read (faster-whisper missing: the run reports that on its own). For
     checking before a run, whisper itself only says so once the audio is decoded and the scenes
-    are scanned."""
+    are scanned. paths=False only takes the sizes (the review page and the MCP tool, which don't
+    take a folder or repo id)."""
     sizes = _whisper_list("utils", "_MODELS")
-    if sizes is None or name in sizes or "/" in name or Path(name).is_dir():
+    if sizes is None or name in sizes or (paths and ("/" in name or Path(name).is_dir())):
         return None
-    return f"{name!r} isn't a whisper model (one of {', '.join(sizes)}, a model folder or a Hugging Face repo id)"
+    other = ", a model folder or a Hugging Face repo id" if paths else ""
+    return f"{name!r} isn't a whisper model (one of {', '.join(sizes)}{other})"
 
 
 def check_language(code: str) -> str:

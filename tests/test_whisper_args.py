@@ -49,6 +49,10 @@ def test_check_model(whisper_source: Path, tmp_path: Path, monkeypatch: pytest.M
     assert transcribe.check_model("my-model") is None
     assert transcribe.check_model(str(tmp_path / "my-model")) is None
     assert transcribe.check_model("Systran/faster-distil-whisper-large-v3") is None
+    # sizes only, for the review page and the MCP tool
+    assert transcribe.check_model("small", paths=False) is None
+    assert transcribe.check_model("my-model", paths=False) == "'my-model' isn't a whisper model (one of tiny, small)"
+    assert transcribe.check_model("Systran/faster-distil-whisper-large-v3", paths=False) is not None
 
 
 def test_check_language(whisper_source: Path):
