@@ -252,6 +252,10 @@ ONSET_BELOW_PEAK = 25.0
 # an onset that would leave the word shorter than this is more likely the next word's sound
 # inside whisper's span than this word's, so the word is left alone
 ONSET_MIN_WORD = 0.1
+# a word that starts this long after the one before it is snapped like a window's first word:
+# whisper's VAD pads every speech chunk by 400 ms, not just the first, and times the word after
+# a pause early the same way (#258)
+SNAP_AFTER_GAP = 0.3
 # rows of ONSET_HOP frames squared at a time, so the curve never holds a float64 copy of the
 # whole window (36 MB for 140 s)
 _ONSET_ROWS = 2000
@@ -275,7 +279,8 @@ def onset_curve(audio: npt.NDArray[np.float32]) -> npt.NDArray[np.float64]:
 
 def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float) -> Word:
     """word with its start moved later to where its sound starts, if that's later than whisper
-    said. curve is onset_curve() of the window that starts at `offset` on the video's timeline.
+    said. For the first word of a window and every word after a pause (see snap_after_pauses).
+    curve is onset_curve() of the window that starts at `offset` on the video's timeline.
     Never moves a start earlier, and leaves the word alone when its span has no clear onset
     (silence, steady noise, or a span off the end of the curve)."""
     lo = max(0, int((word.start - offset) / ONSET_HOP))
@@ -292,6 +297,19 @@ def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float) -
     if start <= word.start or word.end - start < ONSET_MIN_WORD:
         return word
     return Word(round(start, 3), word.end, word.text)
+
+
+def snap_after_pauses(words: list[Word], curve: npt.NDArray[np.float64], offset: float) -> list[Word]:
+    """snap_first_word on the first of `words` (one window's, in order) and on each word that
+    starts more than SNAP_AFTER_GAP after the one before it. The gap is measured from whisper's
+    times before any snapping, and a snapped start never moves past the word's end, so the words
+    stay in order."""
+    out: list[Word] = []
+    for i, w in enumerate(words):
+        if i == 0 or w.start - words[i - 1].end > SNAP_AFTER_GAP:
+            w = snap_first_word(w, curve, offset)
+        out.append(w)
+    return out
 
 
 def _load(model_size: str, device: str, log: Callable[[str], None]) -> object:
@@ -325,8 +343,7 @@ def _run(read: Reader, windows: list[tuple[float, float]], model_size: str, devi
                     words.append(Word(start + float(w.start), start + float(w.end), text))
             if on_progress and total > 0:
                 on_progress((start + float(seg.end)) / total)
-        if len(words) > before:
-            words[before] = snap_first_word(words[before], curve, start)
+        words[before:] = snap_after_pauses(words[before:], curve, start)
         del curve
         if language is None and len(words) > before and len(windows) > 1:
             # whisper detects the language per call. Keep the one from the first window with speech

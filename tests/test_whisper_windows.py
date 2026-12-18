@@ -302,3 +302,43 @@ def test_only_the_first_word_of_each_window_is_snapped(monkeypatch: pytest.Monke
     words = transcribe.transcribe_windows(reader([]), WINDOWS, device="cpu", log=lambda _m: None)
     assert [o for _w, o in snapped] == [0.0, 590.0, 1200.0]
     assert [w.start for w in words] == [1.25, 591.25, 1201.25]
+
+
+def test_words_after_a_pause_are_snapped_and_the_rest_are_not(monkeypatch: pytest.MonkeyPatch):
+    snapped: list[str] = []
+
+    def snap(word: Word, curve: np.ndarray, offset: float) -> Word:
+        snapped.append(word.text)
+        return Word(word.start + 0.1, word.end, word.text)
+
+    monkeypatch.setattr(transcribe, "snap_first_word", snap)
+    words = [Word(1.0, 1.4, "first"), Word(1.5, 1.9, "close"), Word(1.9, 2.3, "touching"),
+             Word(2.55, 2.95, "short"),  # 0.25 s, a breath between words
+             Word(3.5, 3.9, "after"), Word(5.0, 5.4, "pause")]
+    out = transcribe.snap_after_pauses(words, np.zeros(10), 0.0)
+    assert snapped == ["first", "after", "pause"]
+    assert [w.start for w in out] == pytest.approx([1.1, 1.5, 1.9, 2.55, 3.6, 5.1])
+    assert transcribe.snap_after_pauses([], np.zeros(10), 0.0) == []
+
+
+def test_a_word_after_a_pause_moves_to_its_sound():
+    # two words of tone with a 2 s pause; whisper put the second one 0.4 s early, inside the pause
+    audio = tone_at(8.0, 1.0, 1.5)
+    audio += tone_at(8.0, 3.5, 4.0) - tone_at(8.0, 0.0, 0.0)
+    curve = transcribe.onset_curve(audio)
+    words = transcribe.snap_after_pauses([Word(11.0, 11.5, "one"), Word(13.1, 14.0, "two")], curve, 10.0)
+    assert words[0] == Word(11.0, 11.5, "one")
+    assert words[1].start == pytest.approx(13.5, abs=0.02) and words[1].end == 14.0
+
+
+def test_every_window_goes_through_the_pause_snap(monkeypatch: pytest.MonkeyPatch):
+    install(monkeypatch)
+    seen: list[float] = []
+
+    def snap(words: list[Word], curve: np.ndarray, offset: float) -> list[Word]:
+        seen.append(offset)
+        return words
+
+    monkeypatch.setattr(transcribe, "snap_after_pauses", snap)
+    transcribe.transcribe_windows(reader([]), WINDOWS, device="cpu", log=lambda _m: None)
+    assert seen == [0.0, 590.0, 1200.0]

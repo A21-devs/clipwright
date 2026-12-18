@@ -33,8 +33,9 @@ from .transcribe import Word
 VERSION = 1
 # Bumped when transcribe changes the word times it produces, so cached transcripts from before
 # are transcribed again while the audio, cuts and motion entries are kept. 2: the first word of
-# each whisper window starts where its sound starts (#186).
-WORDS_REVISION = 2
+# each whisper window starts where its sound starts (#186). 3: so does every word after a pause
+# inside a window (#258).
+WORDS_REVISION = 3
 
 
 def cache_path(source: Path) -> Path:
