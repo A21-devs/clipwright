@@ -231,12 +231,15 @@ def test_one_window_says_nothing_about_the_language(monkeypatch: pytest.MonkeyPa
     assert not any(m.startswith("language:") for m in logs)
 
 
-def tone_at(seconds: float, start: float, end: float, noise: float = 0.003) -> np.ndarray:
-    """seconds of low noise with a loud tone from start to end, like a word after a pause."""
+def tone_at(seconds: float, start: float, end: float, noise: float = 0.003,
+            more: tuple[tuple[float, float], ...] = ()) -> np.ndarray:
+    """seconds of low noise with a loud tone from start to end, like a word after a pause, and
+    one more tone for each (start, end) in `more`."""
     rng = np.random.default_rng(0)
     audio = rng.normal(0, noise, int(seconds * SR)).astype(np.float32)
-    t = np.arange(int(start * SR), int(end * SR))
-    audio[t] += 0.3 * np.sin(2 * np.pi * 220 * t / SR).astype(np.float32)
+    for a, b in ((start, end), *more):
+        t = np.arange(int(a * SR), int(b * SR))
+        audio[t] += 0.3 * np.sin(2 * np.pi * 220 * t / SR).astype(np.float32)
     return audio
 
 
@@ -302,3 +305,41 @@ def test_only_the_first_word_of_each_window_is_snapped(monkeypatch: pytest.Monke
     words = transcribe.transcribe_windows(reader([]), WINDOWS, device="cpu", log=lambda _m: None)
     assert [o for _w, o in snapped] == [0.0, 590.0, 1200.0]
     assert [w.start for w in words] == [1.25, 591.25, 1201.25]
+
+
+def test_words_after_a_pause_are_snapped_and_the_rest_are_not(monkeypatch: pytest.MonkeyPatch):
+    snapped: list[str] = []
+
+    def snap(word: Word, curve: np.ndarray, offset: float) -> Word:
+        snapped.append(word.text)
+        return Word(word.start + 0.1, word.end, word.text)
+
+    monkeypatch.setattr(transcribe, "snap_first_word", snap)
+    words = [Word(1.0, 1.4, "first"), Word(1.5, 1.9, "close"), Word(1.9, 2.3, "touching"),
+             Word(2.55, 2.95, "short"),  # 0.25 s, a breath between words
+             Word(3.5, 3.9, "after"), Word(5.0, 5.4, "pause")]
+    out = transcribe.snap_after_pauses(words, np.zeros(10), 0.0)
+    assert snapped == ["first", "after", "pause"]
+    assert [w.start for w in out] == pytest.approx([1.1, 1.5, 1.9, 2.55, 3.6, 5.1])
+    assert transcribe.snap_after_pauses([], np.zeros(10), 0.0) == []
+
+
+def test_a_word_after_a_pause_moves_to_its_sound():
+    # two words of tone with a 2 s pause; whisper put the second one 0.4 s early, inside the pause
+    curve = transcribe.onset_curve(tone_at(8.0, 1.0, 1.5, more=((3.5, 4.0),)))
+    words = transcribe.snap_after_pauses([Word(11.0, 11.5, "one"), Word(13.1, 14.0, "two")], curve, 10.0)
+    assert words[0] == Word(11.0, 11.5, "one")
+    assert words[1].start == pytest.approx(13.5, abs=0.02) and words[1].end == 14.0
+
+
+def test_every_window_goes_through_the_pause_snap(monkeypatch: pytest.MonkeyPatch):
+    install(monkeypatch)
+    seen: list[float] = []
+
+    def snap(words: list[Word], curve: np.ndarray, offset: float) -> list[Word]:
+        seen.append(offset)
+        return words
+
+    monkeypatch.setattr(transcribe, "snap_after_pauses", snap)
+    transcribe.transcribe_windows(reader([]), WINDOWS, device="cpu", log=lambda _m: None)
+    assert seen == [0.0, 590.0, 1200.0]
