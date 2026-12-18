@@ -189,6 +189,10 @@ def test_parse_job_checks_the_whisper_model_before_the_run(video: Path, monkeypa
         parse_job({"video": str(video), "model": "mymodel"})
     # without captions whisper never loads, so the model doesn't matter
     assert not parse_job({"video": str(video), "model": "smal", "captions": False}).captions
+    # nor with a .srt next to the video, which is used instead
+    srt = video.with_suffix(".srt")
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nhello\n", encoding="utf-8")
+    assert parse_job({"video": str(video), "model": "smal"}).srt == srt
 
 
 def test_parse_job_skips_the_model_check_without_faster_whisper(video: Path, monkeypatch: pytest.MonkeyPatch):
