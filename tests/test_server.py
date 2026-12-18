@@ -128,6 +128,17 @@ def test_form_offers_every_copy_backend():
     assert set(re.findall(r'<option value="(\w+)">', select)) == set(BACKENDS)
 
 
+def test_form_offers_the_whisper_models():
+    import re
+
+    from clipwright.transcribe import OFFERED
+    html = (Path(__file__).parents[1] / "src" / "clipwright" / "web" / "index.html").read_text(encoding="utf-8")
+    select = html[html.index('<select name="model">'):]
+    select = select[:select.index("</select>")]
+    assert re.findall(r"<option(?: selected)?>([\w.-]+)</option>", select) == list(OFFERED)
+    assert "<option selected>small</option>" in select
+
+
 def test_parse_job_platform(video: Path):
     job = parse_job({"video": str(video), "platform": "shorts"})
     assert (job.clips.min_len, job.clips.max_len, job.platform) == (15, 58, "shorts")

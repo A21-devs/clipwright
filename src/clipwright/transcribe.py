@@ -65,6 +65,12 @@ MODEL_MB = {"tiny": 75, "tiny.en": 75, "base": 145, "base.en": 145, "small": 485
             "medium": 1530, "medium.en": 1530, "large-v1": 3090, "large-v2": 3090, "large-v3": 3090,
             "large": 3090, "turbo": 1620, "large-v3-turbo": 1620}
 
+# the models the CLI help, the review page, the terminal menu and the MCP tool offer. Any other
+# name faster-whisper knows still works with --model. turbo is large-v3 with 4 decoder layers
+# instead of 32, a 1.6 GB download: on a 240s English talk (RTX 5070 Ti) the whole analysis took
+# 21.8s with it, 22.5s with small and 75.8s with large-v3, with the same words as small
+OFFERED = ("tiny", "base", "small", "medium", "large-v3", "turbo")
+
 
 @functools.cache
 def _whisper_list(module: str, name: str) -> tuple[str, ...] | None:
