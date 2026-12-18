@@ -59,7 +59,9 @@ def add_job_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--copy-model", default=None,
                    help=f"model for ollama or openai with --copy/--pick (ollama default "
                         f"{copywriting.DEFAULT_OLLAMA_MODEL}, openai default $CLIPWRIGHT_OPENAI_MODEL)")
-    p.add_argument("--model", default="small", help=f"whisper model ({', '.join(transcribe.OFFERED)}, default small)")
+    p.add_argument("--model", default="small",
+                   help=f"whisper model: {', '.join(transcribe.OFFERED)} (default small), or any other "
+                        "faster-whisper model, a model folder or a Hugging Face repo id")
     p.add_argument("--language", help="force a language code like en (default: auto detect)")
     p.add_argument("--encoder", default="auto", choices=render.ENCODERS,
                    help="auto (NVENC when it runs here, else libx264), h264_nvenc or libx264")
