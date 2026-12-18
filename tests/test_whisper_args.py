@@ -155,3 +155,21 @@ def test_not_checked_when_whisper_wont_run(whisper_source: Path, no_run: list[An
     extra = [str(srt) if a == "SRT" else a for a in extra]
     assert cli.main([str(video), "--no-progress", "--model", "smal", "--language", "xx", *extra]) == 0
     assert len(no_run) == 1
+
+
+def test_offered_models_are_ones_faster_whisper_downloads():
+    # every model offered has a download size for the log line, and faster-whisper knows its name
+    assert set(transcribe.OFFERED) <= set(transcribe.MODEL_MB)
+    transcribe._whisper_list.cache_clear()  # the fixture above leaves a fake list behind
+    sizes = transcribe._whisper_list("utils", "_MODELS")
+    if sizes is None:
+        pytest.skip("faster-whisper isn't installed")
+    assert set(transcribe.OFFERED) <= set(sizes)
+
+
+def test_cli_and_menu_offer_the_same_models():
+    from clipwright import menu
+
+    help_text = cli.build_parser().format_help()
+    assert ", ".join(transcribe.OFFERED) in " ".join(help_text.split())
+    assert menu.EXTRA_CHOICES["model"] == transcribe.OFFERED

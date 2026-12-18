@@ -637,7 +637,7 @@ def test_make_clips_description_lists_the_values_parse_job_takes():
     from clipwright.platforms import PLATFORMS
     from clipwright.render import ASPECTS, LAYOUTS
     from clipwright.server import MAX_COUNT
-    from clipwright.transcribe import MODEL_MB
+    from clipwright.transcribe import OFFERED
 
     d = _described(make_clips_description())
     listed = lambda text: re.search(r"one of ([^.(]+?)(?: \(default|\.|$)", text).group(1).split(", ")  # noqa: E731
@@ -650,8 +650,7 @@ def test_make_clips_description_lists_the_values_parse_job_takes():
     assert "captions=true" in d["pick"]
     assert d["count"].startswith(f"how many clips, 1-{MAX_COUNT} ")
     assert ".srt" in d["captions"] and "whisper" in d["captions"]
-    for model in re.findall(r"[\w.-]+(?=,| or| \()", d["model"].split(": ", 1)[-1]):
-        assert model in MODEL_MB, model
+    assert re.findall(r"[\w.-]+(?=,| or| \()", d["model"].split(": ", 1)[-1]) == list(OFFERED)
     assert listed(_described(rerender_clip_description())["layout"]) == list(LAYOUTS)
 
 

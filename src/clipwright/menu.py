@@ -30,7 +30,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, TextIO
 
-from . import __version__, cli, download, speaker
+from . import __version__, cli, download, speaker, transcribe
 
 # options the menu doesn't offer: the positional inputs, and output modes meant for scripts
 SKIP = {"help", "version", "video", "folder", "json", "no_progress"}
@@ -69,7 +69,7 @@ INVERTED = {"no_captions", "no_cache"}
 
 # free-text options that really have a short list of sensible values (from their help text)
 EXTRA_CHOICES = {
-    "model": ("tiny", "base", "small", "medium", "large-v3"),
+    "model": transcribe.OFFERED,
 }
 
 VIDEO_TYPES = "*.mp4 *.mkv *.mov *.webm *.avi *.flv *.m4v *.ts"

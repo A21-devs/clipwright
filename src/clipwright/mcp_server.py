@@ -288,6 +288,7 @@ def make_clips_description() -> str:
     from .platforms import DEFAULT_MAX, DEFAULT_MIN, PLATFORMS
     from .render import ASPECTS, LAYOUTS
     from .server import MAX_COUNT
+    from .transcribe import OFFERED
 
     platforms = ", ".join(f"{k} ({p.min_len:g}-{p.max_len:g}s)" for k, p in PLATFORMS.items())
     backends = ", ".join(copywriting.BACKENDS)
@@ -301,7 +302,7 @@ def make_clips_description() -> str:
         ("captions", "burn in word-by-word captions (default true). They come from <video name>.srt next to "
                      "the video, or a link's subtitles, when there are any, else whisper transcribes the audio"),
         ("caption_style", f"one of {', '.join(STYLES)} (default bold)"),
-        ("model", "whisper model: tiny, base, small, medium or large-v3 (default small)"),
+        ("model", f"whisper model: {', '.join(OFFERED[:-1])} or {OFFERED[-1]} (default small)"),
         ("jumpcut", "cut the pauses out of each clip (default false)"),
         ("hook", "show a title at the top for the first seconds (default false)"),
         ("keywords", "comma separated words or phrases; windows where they're said score higher. Matched as "
