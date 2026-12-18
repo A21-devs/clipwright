@@ -15,6 +15,37 @@ def test_bad_numbers_are_rejected(tmp_path: Path, args: list[str], capsys):
     assert "error:" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("flag", ["--min", "--max"])
+def test_subsecond_lengths_are_rejected_before_running(tmp_path: Path, flag: str, capsys, monkeypatch):
+    import clipwright.cli as cli
+
+    video = tmp_path / "v.mp4"
+    video.touch()
+
+    def must_not_run(*_args, **_kwargs):
+        pytest.fail("invalid arguments reached the clipping pipeline")
+
+    monkeypatch.setattr(cli, "run", must_not_run)
+    assert main([str(video), flag, "0.5", "--no-captions"]) == 2
+    assert f"{flag} must be at least 1s" in capsys.readouterr().err
+
+
+def test_one_second_minimum_reaches_the_pipeline(tmp_path: Path, monkeypatch):
+    import clipwright.cli as cli
+
+    video = tmp_path / "v.mp4"
+    video.touch()
+    calls = []
+
+    def fake_run(job, **_kwargs):
+        calls.append((job.source, job.clips.min_len, job.clips.max_len))
+        return tmp_path / "manifest.json"
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    assert main([str(video), "--min", "1", "--max", "1", "--no-captions"]) == 0
+    assert calls == [(video, 1.0, 1.0)]
+
+
 def test_missing_file(tmp_path: Path):
     assert main([str(tmp_path / "nope.mp4")]) == 2
 
