@@ -51,6 +51,7 @@ Fixed:
 - Review page cards were always 9:16, whatever the run's frame (#104)
 - The review page offered the speaker layout on installs without OpenCV, and only said so after the click. It's now greyed out in the form and on the cards, with the install line as its tooltip (#234, #176)
 - Two renders into one folder of clips from a video with spaces or brackets in its name shared one temp subtitle file, so one could burn in the other's captions; and that temp file was left behind when the loudness pass or the follow/speaker analysis failed (#232)
+- Transcripts cached by an older clipwright stayed in `<video>.clipwright.json` for good after a change to how words are timed, about 300 kB per hour of talking. Saving a transcript now drops them (#259)
 
 ## 0.3.0
 
