@@ -195,3 +195,35 @@ def test_ctrl_c_prints_one_line_and_exits_130(tmp_path: Path, capsys, monkeypatc
     assert capsys.readouterr().err == f"stopped, {out} still has the clips of the last finished run\n"
     assert main([str(video), "--no-progress", "-o", str(tmp_path / "elsewhere")]) == 130
     assert capsys.readouterr().err == "stopped, no clips were written\n"
+
+
+def test_hook_without_captions_warns_before_the_run(tmp_path: Path, capsys, monkeypatch):
+    # #261: --copy can't be used with --no-captions, so a --hook has no title to show
+    import clipwright.cli as cli
+
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"not really a video")
+    seen: list[str] = []
+
+    def fake_run(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        seen.append(capsys.readouterr().err)  # what was printed before the analysis started
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    assert main([str(video), "--hook", "--no-captions", "--no-progress"]) == 1
+    assert len(seen) == 1 and seen[0].count("warning: --hook") == 1 and "no hook" in seen[0]
+    # nothing to say with captions on, or without --hook
+    for argv in ([str(video), "--hook", "--no-progress"], [str(video), "--no-captions", "--no-progress"]):
+        assert main(argv) == 1
+        assert "warning:" not in seen[-1]
+
+
+def test_hook_without_captions_warns_once_for_a_folder(tmp_path: Path, capsys):
+    from clipwright.cli import build_parser, job_warnings
+
+    args = build_parser().parse_args([str(tmp_path), "--hook", "--no-captions"])
+    assert len(job_warnings(args)) == 1
+    # a folder with no videos stops after the checks, with the warning already printed once
+    assert main([str(tmp_path), "--hook", "--no-captions"]) == 2
+    err = capsys.readouterr().err
+    assert err.count("warning: --hook") == 1 and "no videos" in err

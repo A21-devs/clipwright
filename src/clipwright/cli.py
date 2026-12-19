@@ -161,6 +161,23 @@ def describe(e: BaseException) -> str:
     return text
 
 
+def job_warnings(args: argparse.Namespace) -> list[str]:
+    """Job options that are allowed together but won't do what they ask, each as a line to print
+    before the run starts (after check_job_args passed)."""
+    out: list[str] = []
+    if args.hook and args.no_captions:
+        # the hook is the --copy title or the clip's first sentence, and both come from the
+        # transcript; --copy can't be used with --no-captions, so there's never a title (#261)
+        out.append("--hook shows the clip's first sentence, and --no-captions skips the transcript, "
+                   "so the clips get no hook")
+    return out
+
+
+def _print_warnings(args: argparse.Namespace) -> None:
+    for line in job_warnings(args):
+        print(f"warning: {line}", file=sys.stderr)
+
+
 def check_job_args(args: argparse.Namespace) -> str | None:
     """Validates the shared job options (filling in min/max from --platform). Returns an error
     message, or None when they're fine."""
@@ -281,6 +298,7 @@ def watch_main(argv: list[str]) -> int:
     if (err := check_job_args(args)) is not None:
         print(f"error: {err}", file=sys.stderr)
         return 2
+    _print_warnings(args)
     try:
         # the normal run finds out on the first ffprobe call, a watcher would only log a failure
         # per recording and look healthy
@@ -345,6 +363,7 @@ def main(argv: list[str] | None = None) -> int:
     if (err := check_job_args(args)) is not None:
         print(f"error: {err}", file=sys.stderr)
         return 2
+    _print_warnings(args)
     srt = args.srt
     if srt is not None and not srt.is_file():
         print(f"error: {srt} not found", file=sys.stderr)
@@ -401,6 +420,7 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progre
     if (err := check_job_args(args)) is not None:
         print(f"error: {err}", file=sys.stderr)
         return 2
+    _print_warnings(args)
     videos = sorted(p for p in args.video.iterdir() if p.is_file() and watch.is_candidate(p))
     if not videos:
         print(f"error: no videos in {args.video}", file=sys.stderr)
