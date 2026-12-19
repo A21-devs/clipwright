@@ -41,6 +41,7 @@ Fixed:
 - Speech clips came out around -15 LUFS instead of -14: the gain corrections crept up on the limiter and ran out of passes. They now step along the measured slope and land within 0.5 dB in four passes on the TTS test clips (#198)
 - Clips were picked from the end of the audio track when it runs on past the last frame (#193)
 - A failed single-video run printed a Python traceback instead of an error line (#194)
+- `--hook --no-captions` made clips with no hook and said nothing: the hook's title comes from the transcript. It now prints a warning before the run starts (#261)
 - Ctrl+C during a run printed a KeyboardInterrupt traceback. It now prints `stopped` and exits 130, and in folder mode stops the whole batch (#197). A stopped folder run with `--json` still prints its summary of what finished, with `"stopped"` set to the video it stopped at, or null when it stopped between videos (#249)
 - A cancelled MCP call ran to the end and held up the next one (#161)
 - A cancelled MCP call still sent the `--pick` request, and the review page and progress bar sat on a finished transcribe stage while it ran; it's now its own `pick` stage (#227)

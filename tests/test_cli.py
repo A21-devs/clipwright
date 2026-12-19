@@ -195,3 +195,41 @@ def test_ctrl_c_prints_one_line_and_exits_130(tmp_path: Path, capsys, monkeypatc
     assert capsys.readouterr().err == f"stopped, {out} still has the clips of the last finished run\n"
     assert main([str(video), "--no-progress", "-o", str(tmp_path / "elsewhere")]) == 130
     assert capsys.readouterr().err == "stopped, no clips were written\n"
+
+
+def test_hook_without_captions_warns_before_the_run(tmp_path: Path, capsys, monkeypatch):
+    # #261: --copy can't be used with --no-captions, so a --hook has no title to show
+    import clipwright.cli as cli
+
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"not really a video")
+    seen: list[tuple[str, str]] = []
+
+    def fake_run(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        printed = capsys.readouterr()  # what was printed before the analysis started
+        seen.append((printed.out, printed.err))
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    assert main([str(video), "--hook", "--no-captions", "--no-progress"]) == 1
+    out, err = seen[-1]
+    assert out.count("warning: --hook") == 1 and "no hook" in out and "warning:" not in err
+    # with --json stdout is only the summary, so the warning goes with the log to stderr
+    assert main([str(video), "--hook", "--no-captions", "--no-progress", "--json"]) == 1
+    out, err = seen[-1]
+    assert "warning:" not in out and err.count("warning: --hook") == 1
+    # nothing to say with captions on, or without --hook
+    for argv in ([str(video), "--hook", "--no-progress"], [str(video), "--no-captions", "--no-progress"]):
+        assert main(argv) == 1
+        assert "warning:" not in "".join(seen[-1])
+
+
+def test_hook_without_captions_warns_once_for_a_folder(tmp_path: Path, capsys):
+    from clipwright.cli import build_parser, job_warnings
+
+    args = build_parser().parse_args([str(tmp_path), "--hook", "--no-captions"])
+    assert len(job_warnings(args)) == 1
+    # a folder with no videos stops after the checks, with the warning already printed once
+    assert main([str(tmp_path), "--hook", "--no-captions", "--no-progress"]) == 2
+    out = capsys.readouterr()
+    assert out.out.count("warning: --hook") == 1 and "no videos" in out.err
