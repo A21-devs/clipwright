@@ -52,16 +52,29 @@ def fingerprint(source: Path) -> dict[str, int]:
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
+def _words_revision(key: str) -> int:
+    """The revision of a transcript key: its `rN` last part, or 1 for the keys from before
+    revisions had a suffix (`small|auto`)."""
+    last = key.rpartition("|")[2]
+    return int(last[1:]) if last[:1] == "r" and last[1:].isdigit() else 1
+
+
 def _put_keyed(data: dict[str, Any], section: str, key: str, value: Any) -> None:
-    """data[section][key] = value, making the section a dict if it isn't one. For "pauses" the
-    entries from other pause rules (another jumpcut.REVISION, the key's last part) are dropped:
-    they're never read again, so they shouldn't stay in the file."""
+    """data[section][key] = value, making the section a dict if it isn't one. Entries that are
+    never read again are dropped so they don't stay in the file: for "pauses" the ones from
+    other pause rules (another jumpcut.REVISION, the key's last part), for "transcripts" the
+    ones from an older WORDS_REVISION than `key`'s (#259). A newer transcript is kept, it's
+    another install's, and dropping it would make that one run whisper again."""
     entries = data.get(section)
     if not isinstance(entries, dict):
         entries = data[section] = {}
     if section == "pauses":
         revision = key.rpartition("|")[2]
         for old in [k for k in entries if k.rpartition("|")[2] != revision]:
+            del entries[old]
+    elif section == "transcripts":
+        current = _words_revision(key)
+        for old in [k for k in entries if _words_revision(k) < current]:
             del entries[old]
     entries[key] = value
 
@@ -181,8 +194,8 @@ class AnalysisCache:
 
     @staticmethod
     def _words_key(model: str, language: str | None) -> str:
-        # revision 1 had no suffix. Its entries are never read again; they stay in the file
-        # until the cache is rewritten for a changed video.
+        # revision 1 had no suffix. Entries from other revisions are dropped when a transcript
+        # is saved (_put_keyed).
         return f"{model}|{language or 'auto'}|r{WORDS_REVISION}"
 
     def get_words(self, model: str, language: str | None) -> list[Word] | None:
