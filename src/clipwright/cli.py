@@ -173,9 +173,11 @@ def job_warnings(args: argparse.Namespace) -> list[str]:
     return out
 
 
-def _print_warnings(args: argparse.Namespace) -> None:
+def _print_warnings(args: argparse.Namespace, log: Callable[[str], None]) -> None:
+    """Through the run's own log, where its other warning: lines go: stdout (stderr with --json),
+    and for `watch` the file its output usually goes to."""
     for line in job_warnings(args):
-        print(f"warning: {line}", file=sys.stderr)
+        log(f"warning: {line}")
 
 
 def check_job_args(args: argparse.Namespace) -> str | None:
@@ -298,7 +300,7 @@ def watch_main(argv: list[str]) -> int:
     if (err := check_job_args(args)) is not None:
         print(f"error: {err}", file=sys.stderr)
         return 2
-    _print_warnings(args)
+    _print_warnings(args, print)
     try:
         # the normal run finds out on the first ffprobe call, a watcher would only log a failure
         # per recording and look healthy
@@ -363,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     if (err := check_job_args(args)) is not None:
         print(f"error: {err}", file=sys.stderr)
         return 2
-    _print_warnings(args)
+    _print_warnings(args, log)
     srt = args.srt
     if srt is not None and not srt.is_file():
         print(f"error: {srt} not found", file=sys.stderr)
@@ -420,7 +422,7 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progre
     if (err := check_job_args(args)) is not None:
         print(f"error: {err}", file=sys.stderr)
         return 2
-    _print_warnings(args)
+    _print_warnings(args, log)
     videos = sorted(p for p in args.video.iterdir() if p.is_file() and watch.is_candidate(p))
     if not videos:
         print(f"error: no videos in {args.video}", file=sys.stderr)

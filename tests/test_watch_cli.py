@@ -64,3 +64,14 @@ def test_watch_handler_writes_where_already_done_looks(tmp_path: Path, monkeypat
     assert calls == [video]
     expected = (out_root or rec_dir) / "stream_shorts" / "stream_clip01.mp4"
     assert expected.is_file()
+
+
+def test_watch_warns_about_a_hook_without_captions_in_its_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                              capsys):
+    # #261: a watcher's output usually goes to a file, so the warning goes to stdout with the rest
+    printed: list[str] = []
+    monkeypatch.setattr(watch, "watch", lambda *a, **k: printed.append(capsys.readouterr().out))
+    assert main(["watch", str(tmp_path), "--hook", "--no-captions"]) == 0
+    assert printed[0].count("warning: --hook") == 1
+    assert main(["watch", str(tmp_path), "--hook"]) == 0
+    assert "warning:" not in printed[1]
