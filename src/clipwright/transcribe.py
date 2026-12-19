@@ -329,8 +329,9 @@ def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float,
 def snap_after_pauses(words: list[Word], curve: npt.NDArray[np.float64], offset: float) -> list[Word]:
     """snap_first_word on the first of `words` (one window's, in order) and on each word that
     starts more than SNAP_AFTER_GAP after the one before it. The gap is measured from whisper's
-    times before any snapping. A snapped word ends by the next word's start (whisper's, which a
-    snap only moves later) or the end of the window, so the words stay in order."""
+    times before any snapping. A snap never makes a word end later than the next word's start
+    (whisper's, which a snap only moves later) or the end of the window, unless whisper already
+    had it end there, so it adds no overlap."""
     out: list[Word] = []
     curve_end = offset + len(curve) * ONSET_HOP
     for i, w in enumerate(words):

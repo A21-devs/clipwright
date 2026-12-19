@@ -361,6 +361,14 @@ def test_the_pause_snap_keeps_the_words_in_order():
     assert transcribe.snap_after_pauses(tight, curve, 0.0)[1] == tight[1]
 
 
+def test_a_squeezed_word_keeps_whispers_end_when_it_already_overlaps_the_next():
+    # whisper ran the word past where it says the next one starts: the snap moves the start and
+    # leaves the end, it doesn't cut the word short at the next word's start
+    curve = transcribe.onset_curve(tone_at(5.0, 1.43, 2.2))
+    word = transcribe.snap_first_word(Word(1.0, 1.5, "so"), curve, 0.0, limit=1.45)
+    assert word.start == pytest.approx(1.43, abs=0.02) and word.end == 1.5
+
+
 def test_the_last_word_of_a_window_ends_by_the_window_end():
     curve = transcribe.onset_curve(tone_at(3.0, 2.93, 3.0))  # the window ends at 3.0
     out = transcribe.snap_after_pauses([Word(2.4, 2.98, "end")], curve, 0.0)
