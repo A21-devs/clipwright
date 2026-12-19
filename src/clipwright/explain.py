@@ -114,12 +114,16 @@ def tail_span(sig: Signals, opt: Options, scores: FloatArray) -> Tail | None:
     ends = [b for _, b in pauses] if pauses else []
     last = math.floor(total - opt.min_len)  # the last whole second a range of --min fits after
     t = last
+    if pauses and jumpcut.kept_length(pauses, ends, 0.0, total) < opt.min_len - 0.01:
+        # not one window keeps --min: candidates goes by the ranges, so does the tail. Checked
+        # first, a walk back to 0 would take seconds on a long video (#266 review)
+        pauses = None
     if pauses:
         # kept_length only shrinks as the start moves later, give or take a pause clipped below
         # --jumpcut's minimum, so the first start from the end that keeps enough is the edge
         while t >= 0 and jumpcut.kept_length(pauses, ends, t, total) < opt.min_len - 0.01:
             t -= 1
-        if t < 0:  # not one window keeps --min: candidates goes by the ranges, so does the tail
+        if t < 0:  # kept_length isn't quite monotonic, so this can still happen
             t, pauses = last, None
     start = t + 1
     scored = np.flatnonzero(~np.isnan(scores))
@@ -472,7 +476,7 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
             f'{DEAD_REASON}.</p>' if tl.dead else "")
     if tl.tail is not None:
         note += (f'<p class="settings">Lighter at the end of the score lane, after the dashed line '
-                 f'(the last {_clock(duration - tl.tail[0])} of start times): {html.escape(tl.tail[1])}.</p>')
+                 f'(start times from {_clock(tl.tail[0])} on): {html.escape(tl.tail[1])}.</p>')
     if tl.pauses and loud_row is not None:
         note += (f'<p class="settings">Shaded in the loudness lane ({_clock(tl.paused)} in all): {PAUSE_REASON}, '
                  f'darker where more of it is pause. A clip\'s range runs past its length by the pauses in '

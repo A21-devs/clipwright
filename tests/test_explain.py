@@ -516,6 +516,9 @@ def test_the_tail_covers_exactly_the_starts_where_no_clip_fits(min_len: float):
     html_page = page(tl, pick(cands, opt), "x.mp4")
     assert html_page.count('class="tail"') == 1 and html_page.count('class="tail-edge"') == 1
     assert f"{why}</title>" in html_page and "Lighter at the end of the score lane" in html_page
+    # the note gives the same start as the tooltip
+    m, sec = divmod(int(start), 60)
+    assert f"(start times from {m}:{sec:02d} on)" in html_page and f"<title>{m}:{sec:02d}-10:00:" in html_page
 
 
 def test_the_jumpcut_tail_starts_where_too_little_sound_is_left():
@@ -567,3 +570,28 @@ def test_the_saved_timeline_keeps_the_tail(tmp_path):
     del data["tail"]
     path.write_text(json.dumps(data), encoding="utf-8")
     assert load_timeline(path).tail is None
+
+
+def test_a_jumpcut_video_that_never_keeps_min_gets_the_range_tail_without_a_walk(monkeypatch):
+    # less than --min seconds of sound in the whole video: candidates goes by the ranges, and the
+    # tail does too, from one kept_length call instead of one per second
+    from dataclasses import replace
+
+    from clipwright import jumpcut
+
+    sig = replace(signals(), pauses=tuple((float(t) + 0.3, float(t) + 6) for t in range(0, 600, 6)))
+    opt = Options(count=2, min_len=60, max_len=80)
+    calls: list[float] = []
+    real = jumpcut.kept_length
+
+    def counting(*args, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(args[2])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jumpcut, "kept_length", counting)
+    from clipwright.explain import tail_span
+
+    scores = np.full(600, np.nan)
+    scores[:10] = 1.0
+    assert tail_span(sig, opt, scores) == (541.0, "no clip of 60s fits before the end of the video")
+    assert calls == [0.0]
