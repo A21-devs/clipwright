@@ -258,7 +258,8 @@ ONSET_HOP = 0.01
 ONSET_ABOVE_FLOOR = 12.0
 ONSET_BELOW_PEAK = 25.0
 # an onset that would leave the word shorter than this is more likely the next word's sound
-# inside whisper's span than this word's, so the word is left alone
+# inside whisper's span than this word's, so the word is left alone, unless the caller says
+# where the next word starts and the word fits before it (see snap_first_word's `limit`)
 ONSET_MIN_WORD = 0.1
 # a word that starts this long after the one before it is snapped like a window's first word:
 # whisper's VAD pads every speech chunk by 400 ms, not just the first, and times the word after
@@ -285,12 +286,18 @@ def onset_curve(audio: npt.NDArray[np.float32]) -> npt.NDArray[np.float64]:
     return np.maximum(db, SILENCE_DB)
 
 
-def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float) -> Word:
+def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float,
+                    limit: float | None = None) -> Word:
     """word with its start moved later to where its sound starts, if that's later than whisper
     said. For the first word of a window and every word after a pause (see snap_after_pauses).
     curve is onset_curve() of the window that starts at `offset` on the video's timeline.
     Never moves a start earlier, and leaves the word alone when its span has no clear onset
-    (silence, steady noise, or a span off the end of the curve)."""
+    (silence, steady noise, or a span off the end of the curve).
+
+    An onset less than ONSET_MIN_WORD before the word's end is only taken with a `limit`: then
+    the word becomes ONSET_MIN_WORD long from its onset, if that still ends by `limit` (where the
+    next word starts). That's the word whisper put almost all inside the pause before it (#258);
+    without room before the next word, the sound is more likely that word's and nothing moves."""
     lo = max(0, int((word.start - offset) / ONSET_HOP))
     hi = min(len(curve), int(np.ceil((word.end - offset) / ONSET_HOP)))
     if hi - lo < 2:
@@ -302,20 +309,27 @@ def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float) -
     if len(loud) == 0:
         return word
     start = offset + (lo + int(loud[0])) * ONSET_HOP
-    if start <= word.start or word.end - start < ONSET_MIN_WORD:
+    if start <= word.start:
         return word
-    return Word(round(start, 3), word.end, word.text)
+    if word.end - start >= ONSET_MIN_WORD:
+        return Word(round(start, 3), word.end, word.text)
+    end = start + ONSET_MIN_WORD
+    if limit is None or end > limit + 1e-9:
+        return word
+    return Word(round(start, 3), round(end, 3), word.text)
 
 
 def snap_after_pauses(words: list[Word], curve: npt.NDArray[np.float64], offset: float) -> list[Word]:
     """snap_first_word on the first of `words` (one window's, in order) and on each word that
     starts more than SNAP_AFTER_GAP after the one before it. The gap is measured from whisper's
-    times before any snapping, and a snapped start never moves past the word's end, so the words
-    stay in order."""
+    times before any snapping. A snapped word ends by the next word's start (whisper's, which a
+    snap only moves later) or the end of the window, so the words stay in order."""
     out: list[Word] = []
+    curve_end = offset + len(curve) * ONSET_HOP
     for i, w in enumerate(words):
         if i == 0 or w.start - words[i - 1].end > SNAP_AFTER_GAP:
-            w = snap_first_word(w, curve, offset)
+            limit = words[i + 1].start if i + 1 < len(words) else curve_end
+            w = snap_first_word(w, curve, offset, limit=limit)
         out.append(w)
     return out
 
