@@ -497,3 +497,101 @@ def test_a_pause_past_the_last_hop_doesnt_lower_the_total():
     opt = Options(count=1)
     assert sig.duration == 179.5  # the pauses were found over the probed 180.3s
     assert timeline(sig, opt, candidates(sig, opt)).paused == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("min_len", [20.0, 55.0])
+def test_the_tail_covers_exactly_the_starts_where_no_clip_fits(min_len: float):
+    # #266: the last --min seconds of start times have no score, and it isn't dead air
+    sig = signals()
+    opt = Options(count=2, min_len=min_len, max_len=min_len + 20)
+    cands = candidates(sig, opt)
+    tl = timeline(sig, opt, cands)
+    assert tl.tail is not None
+    start, why = tl.tail
+    assert start == math.floor(600 - min_len) + 1
+    assert why == f"no clip of {min_len:g}s fits before the end of the video"
+    scores = tl.lanes[0].values
+    assert not np.isnan(scores[int(start) - 1]) and np.isnan(scores[int(start):]).all()
+    assert all(c.start < start for c in cands)
+    html_page = page(tl, pick(cands, opt), "x.mp4")
+    assert html_page.count('class="tail"') == 1 and html_page.count('class="tail-edge"') == 1
+    assert f"{why}</title>" in html_page and "Lighter at the end of the score lane" in html_page
+    # the note gives the same start as the tooltip
+    m, sec = divmod(int(start), 60)
+    assert f"(start times from {m}:{sec:02d} on)" in html_page and f"<title>{m}:{sec:02d}-10:00:" in html_page
+
+
+def test_the_jumpcut_tail_starts_where_too_little_sound_is_left():
+    from clipwright.jumpcut import kept_length
+
+    sig = jumpcut_signals()
+    assert sig.pauses is not None
+    opt = Options(count=2, min_len=20, max_len=40)
+    cands = candidates(sig, opt)
+    tl = timeline(sig, opt, cands)
+    assert tl.tail is not None
+    start, why = tl.tail
+    ends = [b for _, b in sig.pauses]
+    # the second before the tail still keeps --min seconds of sound to the end, the tail doesn't
+    assert kept_length(sig.pauses, ends, start - 1, 600.0) >= 20 - 0.01
+    assert all(kept_length(sig.pauses, ends, t, 600.0) < 20 - 0.01 for t in range(int(start), 600))
+    # pauses make it start earlier than without --jumpcut
+    assert start < math.floor(600 - 20) + 1
+    assert all(c.start < start for c in cands)
+    assert why == "no clip keeps 20s of sound before the end of the video"
+
+
+def test_no_tail_for_a_video_shorter_than_one_clip():
+    sig = signals(seconds=15)
+    opt = Options(count=1, min_len=20, max_len=40)
+    assert timeline(sig, opt, candidates(sig, opt)).tail is None
+
+
+def test_the_still_hatch_stops_where_the_tail_starts():
+    sig = frozen_signals()
+    opt = Options(count=2, min_len=20, max_len=40)
+    tl = timeline(sig, opt, candidates(sig, opt))
+    assert tl.tail is not None and tl.dead
+    assert max(b for _, b in tl.dead) <= tl.tail[0]
+
+
+def test_the_saved_timeline_keeps_the_tail(tmp_path):
+    import json
+
+    sig = signals()
+    opt = Options(count=2, min_len=20, max_len=40)
+    tl = timeline(sig, opt, candidates(sig, opt))
+    path = tmp_path / "x_explain.json"
+    save_timeline(tl, path)
+    assert load_timeline(path).tail == tl.tail
+    assert page(load_timeline(path), [], "x.mp4") == page(tl, [], "x.mp4")
+    # a report saved before the tail existed still loads, with none
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["tail"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_timeline(path).tail is None
+
+
+def test_a_jumpcut_video_that_never_keeps_min_gets_the_range_tail_without_a_walk(monkeypatch):
+    # less than --min seconds of sound in the whole video: candidates goes by the ranges, and the
+    # tail does too, from one kept_length call instead of one per second
+    from dataclasses import replace
+
+    from clipwright import jumpcut
+
+    sig = replace(signals(), pauses=tuple((float(t) + 0.3, float(t) + 6) for t in range(0, 600, 6)))
+    opt = Options(count=2, min_len=60, max_len=80)
+    calls: list[float] = []
+    real = jumpcut.kept_length
+
+    def counting(*args, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(args[2])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jumpcut, "kept_length", counting)
+    from clipwright.explain import tail_span
+
+    scores = np.full(600, np.nan)
+    scores[:10] = 1.0
+    assert tail_span(sig, opt, scores) == (541.0, "no clip of 60s fits before the end of the video")
+    assert calls == [0.0]
