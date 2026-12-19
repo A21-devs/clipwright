@@ -53,13 +53,14 @@ def fingerprint(source: Path) -> dict[str, int]:
 
 
 def _put_keyed(data: dict[str, Any], section: str, key: str, value: Any) -> None:
-    """data[section][key] = value, making the section a dict if it isn't one. For "pauses" the
-    entries from other pause rules (another jumpcut.REVISION, the key's last part) are dropped:
-    they're never read again, so they shouldn't stay in the file."""
+    """data[section][key] = value, making the section a dict if it isn't one. For "pauses" and
+    "transcripts" the entries from another revision (the key's last part: jumpcut.REVISION, or
+    WORDS_REVISION, where revision 1 had no suffix) are dropped: they're never read again, so
+    they shouldn't stay in the file (#259)."""
     entries = data.get(section)
     if not isinstance(entries, dict):
         entries = data[section] = {}
-    if section == "pauses":
+    if section in ("pauses", "transcripts"):
         revision = key.rpartition("|")[2]
         for old in [k for k in entries if k.rpartition("|")[2] != revision]:
             del entries[old]
@@ -181,8 +182,8 @@ class AnalysisCache:
 
     @staticmethod
     def _words_key(model: str, language: str | None) -> str:
-        # revision 1 had no suffix. Its entries are never read again; they stay in the file
-        # until the cache is rewritten for a changed video.
+        # revision 1 had no suffix. Entries from other revisions are dropped when a transcript
+        # is saved (_put_keyed).
         return f"{model}|{language or 'auto'}|r{WORDS_REVISION}"
 
     def get_words(self, model: str, language: str | None) -> list[Word] | None:

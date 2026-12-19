@@ -91,6 +91,45 @@ def test_transcripts_from_an_older_revision_are_not_read(video: Path):
     assert AnalysisCache(video).get_words("small", None) == [Word(1.3, 1.4, "fixed")]
 
 
+def test_saving_a_transcript_drops_the_older_revisions_on_disk(video: Path):
+    # #259: entries of an older revision were never read again but stayed in the file. They're
+    # written by an earlier version of clipwright, so they come in through save()'s merge
+    old = AnalysisCache(video)
+    old.put_cuts(0.35, 5, [1.0])
+    assert old.save()
+    current = f"r{WORDS_REVISION}"
+    saved = json.loads(cache_path(video).read_text(encoding="utf-8"))
+    saved["transcripts"] = {
+        "small|auto": [[1.0, 1.4, "r1"]],
+        "small|auto|r2": [[1.0, 1.4, "r2"]],
+        "medium|en|r2": [[1.0, 1.4, "other model, old"]],
+        f"medium|en|{current}": [[1.0, 1.4, "other model, current"]],
+    }
+    cache_path(video).write_text(json.dumps(saved), encoding="utf-8")
+
+    c = AnalysisCache(video)
+    c.put_words("small", None, [Word(1.3, 1.4, "new")])
+    assert c.save()
+    on_disk = json.loads(cache_path(video).read_text(encoding="utf-8"))
+    assert sorted(on_disk["transcripts"]) == [f"medium|en|{current}", f"small|auto|{current}"]
+    assert on_disk["cuts"]  # the other sections are kept
+    again = AnalysisCache(video)
+    assert again.get_words("small", None) == [Word(1.3, 1.4, "new")]
+    assert again.get_words("medium", "en") == [Word(1.0, 1.4, "other model, current")]
+
+
+def test_a_transcript_saved_by_another_run_is_kept(video: Path):
+    # two runs with different models on one video: the second save keeps the first's transcript
+    a, b = AnalysisCache(video), AnalysisCache(video)
+    a.put_words("small", None, [Word(1.0, 1.4, "a")])
+    assert a.save()
+    b.put_words("medium", None, [Word(1.0, 1.4, "b")])
+    assert b.save()
+    again = AnalysisCache(video)
+    assert again.get_words("small", None) == [Word(1.0, 1.4, "a")]
+    assert again.get_words("medium", None) == [Word(1.0, 1.4, "b")]
+
+
 def test_motion_round_trips_for_its_fps(video: Path):
     c = AnalysisCache(video)
     c.put_motion(5, [0.0, 1.234567, 9.0])
