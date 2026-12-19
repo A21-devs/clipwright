@@ -118,6 +118,21 @@ def test_saving_a_transcript_drops_the_older_revisions_on_disk(video: Path):
     assert again.get_words("medium", "en") == [Word(1.0, 1.4, "other model, current")]
 
 
+def test_a_transcript_from_a_newer_revision_is_kept(video: Path):
+    # a newer clipwright on the same video wrote it; dropping it would make that install run
+    # whisper again on its next run, and the two would keep deleting each other's transcripts
+    newer = f"small|auto|r{WORDS_REVISION + 1}"
+    seed = AnalysisCache(video)
+    seed.data["transcripts"] = {newer: [[1.0, 1.4, "newer"]]}
+    seed._changed.add(("transcripts", newer))
+    assert seed.save()
+    c = AnalysisCache(video)
+    c.put_words("small", None, [Word(1.3, 1.4, "ours")])
+    assert c.save()
+    on_disk = json.loads(cache_path(video).read_text(encoding="utf-8"))
+    assert sorted(on_disk["transcripts"]) == [f"small|auto|r{WORDS_REVISION}", newer]
+
+
 def test_a_transcript_saved_by_another_run_is_kept(video: Path):
     # two runs with different models on one video: the second save keeps the first's transcript
     a, b = AnalysisCache(video), AnalysisCache(video)
