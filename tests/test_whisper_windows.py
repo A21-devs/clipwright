@@ -274,6 +274,9 @@ def test_an_onset_at_the_end_of_the_span_is_not_taken():
     # an onset that leaves 0.1 s or more is taken
     curve = transcribe.onset_curve(tone_at(5.0, 1.38, 1.8))
     assert transcribe.snap_first_word(Word(1.0, 1.5, "cut"), curve, 0.0).start == pytest.approx(1.38, abs=0.02)
+    # exactly 0.1 s too, though the onset's time comes out as 1.4000000000000001 in floats
+    curve = transcribe.onset_curve(tone_at(5.0, 1.4, 1.8))
+    assert transcribe.snap_first_word(Word(1.06, 1.5, "cut"), curve, 0.0) == Word(1.4, 1.5, "cut")
 
 
 def test_onset_curve_matches_the_loudness_curve_without_a_float64_copy():
@@ -296,7 +299,7 @@ def test_only_the_first_word_of_each_window_is_snapped(monkeypatch: pytest.Monke
     install(monkeypatch)
     snapped: list[tuple[Word, float]] = []
 
-    def snap(word: Word, curve: np.ndarray, offset: float) -> Word:
+    def snap(word: Word, curve: np.ndarray, offset: float, limit: float | None = None) -> Word:
         snapped.append((word, offset))
         assert len(curve) == pytest.approx((590.0 if offset == 0 else 610.0 if offset == 590 else 300.0) * 100)
         return Word(word.start + 0.25, word.end, word.text)
@@ -310,7 +313,7 @@ def test_only_the_first_word_of_each_window_is_snapped(monkeypatch: pytest.Monke
 def test_words_after_a_pause_are_snapped_and_the_rest_are_not(monkeypatch: pytest.MonkeyPatch):
     snapped: list[str] = []
 
-    def snap(word: Word, curve: np.ndarray, offset: float) -> Word:
+    def snap(word: Word, curve: np.ndarray, offset: float, limit: float | None = None) -> Word:
         snapped.append(word.text)
         return Word(word.start + 0.1, word.end, word.text)
 
@@ -322,6 +325,56 @@ def test_words_after_a_pause_are_snapped_and_the_rest_are_not(monkeypatch: pytes
     assert snapped == ["first", "after", "pause"]
     assert [w.start for w in out] == pytest.approx([1.1, 1.5, 1.9, 2.55, 3.6, 5.1])
     assert transcribe.snap_after_pauses([], np.zeros(10), 0.0) == []
+
+
+def test_a_word_inside_the_pause_moves_to_its_sound_when_it_fits_before_the_next():
+    # whisper's whole span sits in the pause and ends 0.05 s into the sound (#258): with room
+    # before the next word it starts at the sound and gets ONSET_MIN_WORD of it
+    curve = transcribe.onset_curve(tone_at(5.0, 1.45, 2.2))
+    word = transcribe.snap_first_word(Word(1.0, 1.5, "The"), curve, 0.0, limit=1.7)
+    assert word.start == pytest.approx(1.45, abs=0.02)
+    assert word.end == pytest.approx(word.start + transcribe.ONSET_MIN_WORD)
+    # without a limit it's left alone
+    assert transcribe.snap_first_word(Word(1.0, 1.5, "The"), curve, 0.0) == Word(1.0, 1.5, "The")
+
+
+def test_a_word_inside_the_pause_with_the_next_word_right_after_keeps_its_end():
+    # "Let" 161.00-161.48 with its sound from 161.39 and "us" from 161.48, seen on a TTS video
+    curve = transcribe.onset_curve(tone_at(5.0, 1.39, 2.2))
+    word = transcribe.snap_first_word(Word(1.0, 1.48, "Let"), curve, 0.0, limit=1.48)
+    assert word.start == pytest.approx(1.39, abs=0.02) and word.end == 1.48
+    # sound only in the last 30 ms before the next word: more likely the next word's
+    curve = transcribe.onset_curve(tone_at(5.0, 1.47, 2.2))
+    assert transcribe.snap_first_word(Word(1.0, 1.5, "a"), curve, 0.0, limit=1.5) == Word(1.0, 1.5, "a")
+
+
+def test_the_pause_snap_keeps_the_words_in_order():
+    # "the" is in the pause and ends just into the tone, "cat" starts 0.2 s later
+    curve = transcribe.onset_curve(tone_at(6.0, 2.46, 3.0))
+    words = [Word(0.2, 0.6, "one"), Word(1.9, 2.5, "the"), Word(2.7, 3.0, "cat"), Word(3.0, 3.3, "sat")]
+    out = transcribe.snap_after_pauses(words, curve, 0.0)
+    assert out[1].start == pytest.approx(2.46, abs=0.02) and out[1].end <= words[2].start
+    assert out[2:] == words[2:]
+    assert all(a.end <= b.start for a, b in zip(out, out[1:], strict=False))
+    # the same word with "cat" right after it stays where whisper put it
+    tight = [Word(0.2, 0.6, "one"), Word(1.9, 2.5, "the"), Word(2.5, 3.0, "cat")]
+    assert transcribe.snap_after_pauses(tight, curve, 0.0)[1] == tight[1]
+
+
+def test_a_squeezed_word_keeps_whispers_end_when_it_already_overlaps_the_next():
+    # whisper ran the word past where it says the next one starts: the snap moves the start and
+    # leaves the end, it doesn't cut the word short at the next word's start
+    curve = transcribe.onset_curve(tone_at(5.0, 1.43, 2.2))
+    word = transcribe.snap_first_word(Word(1.0, 1.5, "so"), curve, 0.0, limit=1.45)
+    assert word.start == pytest.approx(1.43, abs=0.02) and word.end == 1.5
+
+
+def test_the_last_word_of_a_window_ends_by_the_window_end():
+    curve = transcribe.onset_curve(tone_at(3.0, 2.93, 3.0))  # the window ends at 3.0
+    out = transcribe.snap_after_pauses([Word(2.4, 2.98, "end")], curve, 0.0)
+    assert out[0].start == pytest.approx(2.93, abs=0.02) and out[0].end == 3.0
+    curve = transcribe.onset_curve(tone_at(3.0, 2.97, 3.0))
+    assert transcribe.snap_after_pauses([Word(2.4, 2.99, "end")], curve, 0.0) == [Word(2.4, 2.99, "end")]
 
 
 def test_a_word_after_a_pause_moves_to_its_sound():

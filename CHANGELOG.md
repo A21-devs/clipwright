@@ -34,6 +34,7 @@ Changed:
 - The whisper model load and its first download are logged (#127), without huggingface_hub's symlink and token notices (#201)
 
 Fixed:
+- A caption word that whisper timed inside the pause before it showed up during the pause. Every word after a pause now starts where its sound does, including one whisper put almost all inside the pause (#258)
 - A wrong `--language` or `--model` was only reported once whisper loaded, after the audio decode and the scene scan, and in a folder run once per video. The CLI now checks both against faster-whisper's own lists before opening any video and exits 2, without importing faster-whisper for it. `--language EN` is taken as `en` instead of failing (#256)
 - `--encoder` took any value and quietly rendered anything but `h264_nvenc` with libx264, so a typo like `--encoder nvenc` meant a CPU render with no word. It now only takes `auto`, `h264_nvenc` and `libx264`. A forced `h264_nvenc` is test-encoded before the analysis, like `auto` does, and a machine where it can't run (no NVIDIA GPU, a driver too old) stops at once with ffmpeg's reason instead of failing at the first clip (#257)
 - When moving a follow or speaker clip's scene cuts onto their real frames failed, the reframes stayed up to 0.1s off the cuts with nothing said. The run log now says how many cuts it couldn't place (#219)
