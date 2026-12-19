@@ -8,6 +8,8 @@ Each signal the scorer uses gets a lane on a shared timeline:
 - scene cuts as ticks, --keywords hits as labelled marks
 - hatched in the score lane: stretches where no clip starts because nothing happens there (a
   still screen, no speech, nothing louder than average), so a gap in the score line has a reason
+- a lighter band at the end of the score lane, after a dashed line: the start times where no
+  clip of --min seconds (with --jumpcut, of --min seconds of sound) fits before the end (#266)
 - with --jumpcut, shaded in the loudness lane: the pauses it cuts out (darker where more of the
   stretch is pause), so a long picked range with a short kept length, or a loud stretch with no
   clip because too much of it is pause, has a reason
@@ -35,6 +37,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from . import jumpcut
 from .segment import Clip, Options, Signals, dead_starts
 
 FloatArray = npt.NDArray[np.float64]
@@ -93,6 +96,40 @@ def dead_spans(sig: Signals, opt: Options, scores: FloatArray) -> Spans:
         else:
             spans.append([i, i + 1])
     return tuple((float(a), min(float(b), sig.duration)) for a, b in spans)
+
+
+Tail = tuple[float, str]
+
+
+def tail_span(sig: Signals, opt: Options, scores: FloatArray) -> Tail | None:
+    """Where the score lane's tail starts, and why: from that whole second on, no clip of
+    --min seconds fits before the end of the video (with --jumpcut: no window keeps --min seconds
+    of sound before the end), so segment.candidates starts none there. It's on the same
+    one-second grid as candidates and never before a second that has a score (best_start_scores).
+    None when the video is shorter than --min (it's one clip) or there's no tail."""
+    total = sig.duration
+    if total < opt.min_len or len(scores) == 0:
+        return None
+    pauses = sig.pauses
+    ends = [b for _, b in pauses] if pauses else []
+    last = math.floor(total - opt.min_len)  # the last whole second a range of --min fits after
+    t = last
+    if pauses:
+        # kept_length only shrinks as the start moves later, give or take a pause clipped below
+        # --jumpcut's minimum, so the first start from the end that keeps enough is the edge
+        while t >= 0 and jumpcut.kept_length(pauses, ends, t, total) < opt.min_len - 0.01:
+            t -= 1
+        if t < 0:  # not one window keeps --min: candidates goes by the ranges, so does the tail
+            t, pauses = last, None
+    start = t + 1
+    scored = np.flatnonzero(~np.isnan(scores))
+    if len(scored):
+        start = max(start, int(scored[-1]) + 1)
+    if start >= total:
+        return None
+    reason = (f"no clip keeps {opt.min_len:g}s of sound before the end of the video" if pauses
+              else f"no clip of {opt.min_len:g}s fits before the end of the video")
+    return float(start), reason
 
 
 PAUSE_BINS = WIDTH - LABEL_W  # one per SVG unit of the plot
@@ -277,12 +314,18 @@ class Timeline:
     # and their total in seconds. Empty and 0 without --jumpcut
     pauses: tuple[float, ...] = ()
     paused: float = 0.0
+    # the start time from which no clip fits before the end, with the reason (tail_span)
+    tail: Tail | None = None
 
 
 def timeline(sig: Signals, opt: Options, cands: Sequence[Clip]) -> Timeline:
     binned: list[Lane] = []
     rows = lanes(sig, cands)
     dead = dead_spans(sig, opt, rows[0].values)
+    tail = tail_span(sig, opt, rows[0].values)
+    if tail is not None:
+        # the tail has its own reason; a still stretch running into it stops where it starts
+        dead = tuple((a, min(b, tail[0])) for a, b in dead if a < tail[0])
     for lane in rows:
         low, values = bin_range(lane.values)
         step = lane.hop * len(lane.values) / len(values) if len(values) else lane.hop
@@ -293,7 +336,7 @@ def timeline(sig: Signals, opt: Options, cands: Sequence[Clip]) -> Timeline:
         settings += ", --jumpcut"
     paused = sum(max(0.0, min(b, sig.duration) - a) for a, b in sig.pauses or ())
     return Timeline(sig.duration, tuple(binned), tuple(sig.cuts), tuple(sig.keywords), settings, dead,
-                    pause_share(sig.pauses, sig.duration), round(paused, 2))
+                    pause_share(sig.pauses, sig.duration), round(paused, 2), tail)
 
 
 def save_timeline(tl: Timeline, path: Path) -> None:
@@ -303,6 +346,8 @@ def save_timeline(tl: Timeline, path: Path) -> None:
     data = {"version": 3, "duration": tl.duration, "settings": tl.settings, "cuts": list(tl.cuts),
             "keywords": [[t, p] for t, p in tl.keywords], "dead": [[a, b] for a, b in tl.dead],
             "pauses": list(tl.pauses), "paused": tl.paused,
+            # added within version 3: older readers ignore it, older files have none
+            "tail": None if tl.tail is None else [tl.tail[0], tl.tail[1]],
             "lanes": [{"name": ln.name, "hop": ln.hop, "note": ln.note, "values": finite(ln.values),
                        "low": None if ln.low is None else finite(ln.low)}
                       for ln in tl.lanes]}
@@ -328,9 +373,11 @@ def load_timeline(path: Path) -> Timeline:
         dead = tuple((float(a), float(b)) for a, b in data.get("dead", []))
         # and "pauses" with version 3: an older --jumpcut report is redrawn without them
         pauses = tuple(float(v) for v in data.get("pauses", []))
+        raw_tail = data.get("tail")
+        tail = None if raw_tail is None else (float(raw_tail[0]), str(raw_tail[1]))
         return Timeline(float(data["duration"]), rows, tuple(float(t) for t in data["cuts"]),
                         tuple((float(t), str(p)) for t, p in data["keywords"]), str(data["settings"]), dead,
-                        pauses, float(data.get("paused", 0.0)))
+                        pauses, float(data.get("paused", 0.0)), tail)
     except (KeyError, TypeError, AttributeError) as e:
         raise ValueError(f"not a saved report timeline ({e!r})") from e
 
@@ -365,6 +412,12 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
         for k, line in enumerate(_wrap(lane.note, 20)):
             svg.append(f'<text class="note" x="4" y="{y0 + 36 + 12 * k}">{html.escape(line)}</text>')
     # the score lane is always first
+    if tl.tail is not None:
+        a, why = tl.tail
+        x0, x1 = _x(a, duration), _x(duration, duration)
+        svg.append(f'<rect class="tail" x="{x0:.1f}" y="0" width="{max(1.0, x1 - x0):.1f}" height="{LANE_H}">'
+                   f'<title>{_clock(a)}-{_clock(duration)}: {html.escape(why)}</title></rect>')
+        svg.append(f'<line class="tail-edge" x1="{x0:.1f}" x2="{x0:.1f}" y1="0" y2="{LANE_H}"/>')
     for a, b in tl.dead:
         x0, x1 = _x(a, duration), _x(b, duration)
         svg.append(f'<rect class="dead" x="{x0:.1f}" y="0" width="{max(1.0, x1 - x0):.1f}" height="{LANE_H}">'
@@ -417,6 +470,9 @@ def page(tl: Timeline, picked: Sequence[Clip], title: str, lengths: Sequence[flo
     dead_total = sum(b - a for a, b in tl.dead)
     note = (f'<p class="settings">Hatched in the score lane ({_clock(dead_total)} of start times): '
             f'{DEAD_REASON}.</p>' if tl.dead else "")
+    if tl.tail is not None:
+        note += (f'<p class="settings">Lighter at the end of the score lane, after the dashed line '
+                 f'(the last {_clock(duration - tl.tail[0])} of start times): {html.escape(tl.tail[1])}.</p>')
     if tl.pauses and loud_row is not None:
         note += (f'<p class="settings">Shaded in the loudness lane ({_clock(tl.paused)} in all): {PAUSE_REASON}, '
                  f'darker where more of it is pause. A clip\'s range runs past its length by the pauses in '
@@ -485,6 +541,8 @@ svg {{ width: 100%; height: auto; display: block; }}
 .cut {{ stroke: var(--cut); stroke-width: 1; }}
 .kw {{ stroke: var(--kw); stroke-width: 2; }}
 .dead {{ fill: url(#dead); }}
+.tail {{ fill: var(--muted); opacity: .14; }}
+.tail-edge {{ stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }}
 .pause {{ fill: var(--muted); opacity: .35; }}
 .hatch {{ stroke: var(--muted); stroke-width: 1.5; opacity: .45; }}
 ol {{ padding-left: 0; list-style: none; }}
