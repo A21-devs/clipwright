@@ -259,8 +259,10 @@ ONSET_ABOVE_FLOOR = 12.0
 ONSET_BELOW_PEAK = 25.0
 # an onset that would leave the word shorter than this is more likely the next word's sound
 # inside whisper's span than this word's, so the word is left alone, unless the caller says
-# where the next word starts and the word fits before it (see snap_first_word's `limit`)
+# where the next word starts (see snap_first_word's `limit`)
 ONSET_MIN_WORD = 0.1
+# with a `limit`, the shortest a snapped word may be when the next word starts right after it
+ONSET_MIN_SQUEEZED = 0.05
 # a word that starts this long after the one before it is snapped like a window's first word:
 # whisper's VAD pads every speech chunk by 400 ms, not just the first, and times the word after
 # a pause early the same way (#258)
@@ -294,10 +296,11 @@ def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float,
     Never moves a start earlier, and leaves the word alone when its span has no clear onset
     (silence, steady noise, or a span off the end of the curve).
 
-    An onset less than ONSET_MIN_WORD before the word's end is only taken with a `limit`: then
-    the word becomes ONSET_MIN_WORD long from its onset, if that still ends by `limit` (where the
-    next word starts). That's the word whisper put almost all inside the pause before it (#258);
-    without room before the next word, the sound is more likely that word's and nothing moves."""
+    An onset less than ONSET_MIN_WORD before the word's end is only taken with a `limit` (where
+    the next word starts): that's the word whisper put almost all inside the pause before it
+    (#258). The word then ends ONSET_MIN_WORD after its onset or at `limit`, whichever is first,
+    and is only moved if that leaves it ONSET_MIN_SQUEEZED. Sound in the last few frames before
+    the next word is more likely that word's, and the word is left alone."""
     lo = max(0, int((word.start - offset) / ONSET_HOP))
     hi = min(len(curve), int(np.ceil((word.end - offset) / ONSET_HOP)))
     if hi - lo < 2:
@@ -311,10 +314,14 @@ def snap_first_word(word: Word, curve: npt.NDArray[np.float64], offset: float,
     start = offset + (lo + int(loud[0])) * ONSET_HOP
     if start <= word.start:
         return word
-    if word.end - start >= ONSET_MIN_WORD:
+    # start is a sum of ONSET_HOP steps, so an onset exactly ONSET_MIN_WORD before the end comes
+    # out as 0.0999... and was refused before
+    if word.end - start >= ONSET_MIN_WORD - 1e-6:
         return Word(round(start, 3), word.end, word.text)
-    end = start + ONSET_MIN_WORD
-    if limit is None or end > limit + 1e-9:
+    if limit is None:
+        return word
+    end = max(word.end, min(start + ONSET_MIN_WORD, limit))
+    if end - start < ONSET_MIN_SQUEEZED - 1e-6:
         return word
     return Word(round(start, 3), round(end, 3), word.text)
 

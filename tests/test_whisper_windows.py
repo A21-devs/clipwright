@@ -274,6 +274,9 @@ def test_an_onset_at_the_end_of_the_span_is_not_taken():
     # an onset that leaves 0.1 s or more is taken
     curve = transcribe.onset_curve(tone_at(5.0, 1.38, 1.8))
     assert transcribe.snap_first_word(Word(1.0, 1.5, "cut"), curve, 0.0).start == pytest.approx(1.38, abs=0.02)
+    # exactly 0.1 s too, though the onset's time comes out as 1.4000000000000001 in floats
+    curve = transcribe.onset_curve(tone_at(5.0, 1.4, 1.8))
+    assert transcribe.snap_first_word(Word(1.06, 1.5, "cut"), curve, 0.0) == Word(1.4, 1.5, "cut")
 
 
 def test_onset_curve_matches_the_loudness_curve_without_a_float64_copy():
@@ -331,9 +334,18 @@ def test_a_word_inside_the_pause_moves_to_its_sound_when_it_fits_before_the_next
     word = transcribe.snap_first_word(Word(1.0, 1.5, "The"), curve, 0.0, limit=1.7)
     assert word.start == pytest.approx(1.45, abs=0.02)
     assert word.end == pytest.approx(word.start + transcribe.ONSET_MIN_WORD)
-    # no limit, or the next word starting before the word would end: left alone
+    # without a limit it's left alone
     assert transcribe.snap_first_word(Word(1.0, 1.5, "The"), curve, 0.0) == Word(1.0, 1.5, "The")
-    assert transcribe.snap_first_word(Word(1.0, 1.5, "The"), curve, 0.0, limit=1.5) == Word(1.0, 1.5, "The")
+
+
+def test_a_word_inside_the_pause_with_the_next_word_right_after_keeps_its_end():
+    # "Let" 161.00-161.48 with its sound from 161.39 and "us" from 161.48, seen on a TTS video
+    curve = transcribe.onset_curve(tone_at(5.0, 1.39, 2.2))
+    word = transcribe.snap_first_word(Word(1.0, 1.48, "Let"), curve, 0.0, limit=1.48)
+    assert word.start == pytest.approx(1.39, abs=0.02) and word.end == 1.48
+    # sound only in the last 30 ms before the next word: more likely the next word's
+    curve = transcribe.onset_curve(tone_at(5.0, 1.47, 2.2))
+    assert transcribe.snap_first_word(Word(1.0, 1.5, "a"), curve, 0.0, limit=1.5) == Word(1.0, 1.5, "a")
 
 
 def test_the_pause_snap_keeps_the_words_in_order():
@@ -349,13 +361,12 @@ def test_the_pause_snap_keeps_the_words_in_order():
     assert transcribe.snap_after_pauses(tight, curve, 0.0)[1] == tight[1]
 
 
-def test_the_last_word_of_a_window_fits_before_the_window_ends():
+def test_the_last_word_of_a_window_ends_by_the_window_end():
     curve = transcribe.onset_curve(tone_at(3.0, 2.93, 3.0))  # the window ends at 3.0
     out = transcribe.snap_after_pauses([Word(2.4, 2.98, "end")], curve, 0.0)
-    assert out == [Word(2.4, 2.98, "end")]  # 2.93 + 0.1 would run past the window
-    curve = transcribe.onset_curve(tone_at(4.0, 2.93, 4.0))
-    out = transcribe.snap_after_pauses([Word(2.4, 2.98, "end")], curve, 0.0)
-    assert out[0].start == pytest.approx(2.93, abs=0.02)
+    assert out[0].start == pytest.approx(2.93, abs=0.02) and out[0].end == 3.0
+    curve = transcribe.onset_curve(tone_at(3.0, 2.97, 3.0))
+    assert transcribe.snap_after_pauses([Word(2.4, 2.99, "end")], curve, 0.0) == [Word(2.4, 2.99, "end")]
 
 
 def test_a_word_after_a_pause_moves_to_its_sound():
