@@ -236,4 +236,4 @@ def test_folder_runs_a_video_replaced_since_its_clips_were_made(tmp_path: Path, 
     monkeypatch.setattr(cli, "run", fake_run(calls))
     assert cli.main([str(tmp_path), "--no-captions", "--no-progress"]) == 0
     assert [p.name for p in calls] == ["a.mp4"]
-    assert "(1/1) a.mp4, changed since its clips were made" in capsys.readouterr().out
+    assert "(1/1) a.mp4, changed since its clips were made, replacing them" in capsys.readouterr().out

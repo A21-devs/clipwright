@@ -41,7 +41,7 @@ def test_watch_stops_cleanly_on_ctrl_c(tmp_path: Path, monkeypatch: pytest.Monke
 @pytest.mark.ffmpeg
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 @pytest.mark.parametrize("out", [False, True])
-def test_watch_handler_writes_where_already_done_looks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, out: bool):
+def test_watch_handler_writes_where_run_state_looks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, out: bool):
     # runs the real handler on a real video, then checks the watcher would skip it next time
     rec_dir = tmp_path / "recordings"
     rec_dir.mkdir()
@@ -54,7 +54,7 @@ def test_watch_handler_writes_where_already_done_looks(tmp_path: Path, monkeypat
         assert folder == rec_dir
         handle(video)
         calls.append(video)
-        assert watch.already_done(video, watch.out_dir_for(video, out_root))
+        assert watch.run_state(video, watch.out_dir_for(video, out_root)) == "done"
 
     monkeypatch.setattr(watch, "watch", once)
     args = ["watch", str(rec_dir), "-n", "1", "--min", "5", "--max", "10", "--no-captions", "--encoder", "libx264"]

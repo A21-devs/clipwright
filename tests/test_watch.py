@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from clipwright import cache
-from clipwright.watch import Watcher, already_done, is_candidate, out_dir_for, run_state, watch
+from clipwright.watch import Watcher, is_candidate, out_dir_for, run_state, watch
 
 
 @pytest.mark.parametrize(("name", "ok"), [
@@ -24,18 +24,18 @@ def test_out_dir_for(tmp_path: Path):
     assert out_dir_for(video, tmp_path / "out") == tmp_path / "out" / "rec_shorts"
 
 
-def test_already_done_needs_a_manifest_for_this_file(tmp_path: Path):
+def test_run_state_needs_a_manifest_for_this_file(tmp_path: Path):
     video = tmp_path / "rec.mp4"
     video.write_bytes(b"x")
     out = tmp_path / "rec_shorts"
-    assert not already_done(video, out)
+    assert run_state(video, out) == "new"
     out.mkdir()
     (out / "manifest.json").write_text("{broken", encoding="utf-8")
-    assert not already_done(video, out)
+    assert run_state(video, out) == "new"
     (out / "manifest.json").write_text(json.dumps({"source": str(tmp_path / "other.mp4")}), encoding="utf-8")
-    assert not already_done(video, out)
+    assert run_state(video, out) == "new"
     (out / "manifest.json").write_text(json.dumps({"source": str(video)}), encoding="utf-8")
-    assert already_done(video, out)
+    assert run_state(video, out) == "done"
 
 
 def test_run_state_tells_a_replaced_recording_from_a_done_one(tmp_path: Path):
@@ -46,9 +46,9 @@ def test_run_state_tells_a_replaced_recording_from_a_done_one(tmp_path: Path):
     manifest = out / "manifest.json"
     manifest.write_text(json.dumps({"source": str(video), "source_fingerprint": cache.fingerprint(video)}),
                         encoding="utf-8")
-    assert run_state(video, out) == "done" and already_done(video, out)
+    assert run_state(video, out) == "done"
     video.write_bytes(b"another recording, same name")
-    assert run_state(video, out) == "changed" and not already_done(video, out)
+    assert run_state(video, out) == "changed"
     # same size, saved over later (a remux in place)
     video.write_bytes(b"first take")
     os.utime(video, ns=(5_000_000_000, 5_000_000_000))
@@ -180,7 +180,7 @@ def test_watch_runs_a_recording_replaced_under_the_same_name(tmp_path: Path):
     watch(tmp_path, handle, settle=3, interval=2, log=logs.append,
           stop=lambda: now[0] > 20, clock=lambda: now[0], sleep=sleep)
     assert handled == [1, len(b"second recording")]
-    assert logs == ["new recording: rec.mp4", "changed recording: rec.mp4"]
+    assert logs == ["new recording: rec.mp4", "changed recording: rec.mp4, replacing its earlier clips"]
 
     # restarted on the unchanged file: nothing to do
     now[0] = 100.0

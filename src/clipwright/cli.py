@@ -445,7 +445,7 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progre
                 current = None
                 log(f"({n}/{len(videos)}) {video.name}: already has clips, skipping")
                 continue
-            changed = ", changed since its clips were made" if state == "changed" else ""
+            changed = ", changed since its clips were made, replacing them" if state == "changed" else ""
             log(f"({n}/{len(videos)}) {video.name}{changed}")
             srt = None if args.no_captions else sidecar(video)
             try:

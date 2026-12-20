@@ -73,11 +73,6 @@ def run_state(video: Path, out_dir: Path) -> RunState:
     return "done"
 
 
-def already_done(video: Path, out_dir: Path) -> bool:
-    """True when `out_dir` has a manifest for this very file, unchanged since its run."""
-    return run_state(video, out_dir) == "done"
-
-
 @dataclass
 class _Seen:
     size: int
@@ -152,7 +147,10 @@ def watch(folder: Path, handle: Callable[[Path], None], settle: float = 10.0, in
             state = run_state(video, out_dir_for(video, out_root))
             if state == "done":
                 continue
-            log(f"{state} recording: {video.name}")
+            if state == "changed":
+                log(f"changed recording: {video.name}, replacing its earlier clips")
+            else:
+                log(f"new recording: {video.name}")
             try:
                 handle(video)
             except Exception as e:  # one bad file must not stop the watcher
