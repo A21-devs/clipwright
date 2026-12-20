@@ -97,14 +97,14 @@ def test_a_stop_while_skipping_done_videos_still_prints_the_summary(tmp_path: Pa
 
     for name in ["a.mp4", "b.mp4", "c.mp4"]:
         (tmp_path / name).write_bytes(b"x")
-    real = watch.already_done
+    real = watch.run_state
 
-    def done_until_c(video: Path, out_dir: Path) -> bool:
+    def done_until_c(video: Path, out_dir: Path) -> watch.RunState:
         if video.name == "c.mp4":
             raise KeyboardInterrupt
-        return video.name == "a.mp4" or real(video, out_dir)
+        return "done" if video.name == "a.mp4" else real(video, out_dir)
 
-    monkeypatch.setattr(watch, "already_done", done_until_c)
+    monkeypatch.setattr(watch, "run_state", done_until_c)
     monkeypatch.setattr(cli, "run", fake_run([]))
     assert cli.main([str(tmp_path), "--no-captions", "--no-progress", "--json"]) == cli.STOPPED
     out = capsys.readouterr()
@@ -219,3 +219,21 @@ def test_ctrl_c_stops_the_whole_folder(tmp_path: Path, monkeypatch: pytest.Monke
     err = capsys.readouterr().err
     assert err.endswith("stopped at b.mp4 (1 done, 0 skipped, 0 failed before it)\n")
     assert "Traceback" not in err
+
+
+def test_folder_runs_a_video_replaced_since_its_clips_were_made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                capsys: pytest.CaptureFixture[str]):
+    """#281: a manifest for a.mp4 whose size or mtime no longer match is not "already has clips"."""
+    from clipwright import cache
+
+    video = tmp_path / "a.mp4"
+    video.write_bytes(b"old")
+    (tmp_path / "a_shorts").mkdir()
+    (tmp_path / "a_shorts" / "manifest.json").write_text(
+        json.dumps({"source": str(video.resolve()), "source_fingerprint": cache.fingerprint(video)}))
+    video.write_bytes(b"a newer recording")
+    calls: list[Path] = []
+    monkeypatch.setattr(cli, "run", fake_run(calls))
+    assert cli.main([str(tmp_path), "--no-captions", "--no-progress"]) == 0
+    assert [p.name for p in calls] == ["a.mp4"]
+    assert "(1/1) a.mp4, changed since its clips were made" in capsys.readouterr().out

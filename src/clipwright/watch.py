@@ -3,7 +3,9 @@
 OBS (and most recorders) write the file while recording, so a file only counts as finished once
 its size and modification time have stayed the same for `settle` seconds. Partial files from
 downloaders and editors (`.part`, `.tmp`, ...) are ignored, and so are recordings that already
-have a manifest from an earlier run, so restarting the watcher doesn't redo anything.
+have a manifest from an earlier run, so restarting the watcher doesn't redo anything. A recording
+replaced under the same name since its run (a fixed OBS file name, a remux saved over it) has
+another size or modification time than its manifest says, and is run again.
 
 Only the folder itself is scanned, not subfolders, so the `<name>_shorts` output folders that
 land next to the recordings are never picked up as input.
@@ -16,6 +18,9 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
+
+from . import cache
 
 VIDEO_EXTS = frozenset({".mp4", ".mkv", ".mov", ".flv", ".ts", ".webm", ".m4v", ".avi"})
 PARTIAL_EXTS = frozenset({".part", ".tmp", ".crdownload", ".download", ".ytdl"})
@@ -38,20 +43,39 @@ def out_dir_for(video: Path, out_root: Path | None) -> Path:
     return (out_root or video.parent) / f"{video.stem}_shorts"
 
 
-def already_done(video: Path, out_dir: Path) -> bool:
-    """True when `out_dir` has a manifest for this very file. The manifest is written last, so it
-    only exists for runs that finished."""
+RunState = Literal["new", "done", "changed"]
+
+
+def run_state(video: Path, out_dir: Path) -> RunState:
+    """"done" when `out_dir` has a manifest for this very file, "changed" when it has one for this
+    path but the file has been replaced since (another size or modification time than the manifest's
+    `source_fingerprint`, #281), "new" otherwise. The manifest is written last, so it only exists
+    for runs that finished. One from before the fingerprint was saved counts as done, so a restart
+    after updating doesn't redo every recording."""
     try:
         data = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    source = data.get("source") if isinstance(data, dict) else None
+        return "new"
+    if not isinstance(data, dict):
+        return "new"
+    source = data.get("source")
     if not isinstance(source, str):
-        return False
+        return "new"
     try:
-        return Path(source).resolve() == video.resolve()
+        if Path(source).resolve() != video.resolve():
+            return "new"
+        now = cache.fingerprint(video)
     except OSError:
-        return False
+        return "new"
+    saved = data.get("source_fingerprint")
+    if isinstance(saved, dict) and saved != now:
+        return "changed"
+    return "done"
+
+
+def already_done(video: Path, out_dir: Path) -> bool:
+    """True when `out_dir` has a manifest for this very file, unchanged since its run."""
+    return run_state(video, out_dir) == "done"
 
 
 @dataclass
@@ -125,9 +149,10 @@ def watch(folder: Path, handle: Callable[[Path], None], settle: float = 10.0, in
             log(f"{folder} is back")
             missing = False
         for video in ready:
-            if already_done(video, out_dir_for(video, out_root)):
+            state = run_state(video, out_dir_for(video, out_root))
+            if state == "done":
                 continue
-            log(f"new recording: {video.name}")
+            log(f"{state} recording: {video.name}")
             try:
                 handle(video)
             except Exception as e:  # one bad file must not stop the watcher
