@@ -35,6 +35,8 @@ POLL = 0.25          # seconds between tries while another process holds it
 # (another process had a handle open when it was unlinked) with PermissionError. That's over in
 # moments; one that lasts this long is a folder we really can't write to.
 DENIED_FOR = 5.0
+# how far a file's mtime can be ahead of time.time() just from the two clocks being read differently
+JITTER = 1.0
 # where this process runs, as written in the lock file after the pid
 _HERE = f"{socket.gethostname()}/{sys.platform}"
 
@@ -107,14 +109,17 @@ def _is_stale(path: Path, now: float) -> bool:
 
 def stale_in(path: Path, now: float | None = None) -> float | None:
     """Seconds until a lock file held by someone else counts as stale, from its last heartbeat.
-    None if it isn't there. Never more than STALE_AFTER: the file's mtime is the file system's
-    clock, not time.time(), and on Windows a file written a moment ago can be a fraction of a
-    microsecond in the future (#275), so an age below 0 counts as 0."""
+    None if it isn't there. The file's mtime is the file system's clock, not time.time(), and on
+    Windows a file written a moment ago can be a fraction of a microsecond in the future (#275),
+    so an mtime up to JITTER ahead counts as now. One further ahead (a file server whose clock
+    runs ahead) is reported as it is, because _is_stale waits for it too."""
     now = time.time() if now is None else now
     try:
-        age = max(0.0, now - path.stat().st_mtime)
+        age = now - path.stat().st_mtime
     except OSError:
         return None
+    if -JITTER < age < 0:
+        age = 0.0
     return max(0.0, STALE_AFTER - age)
 
 
