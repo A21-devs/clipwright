@@ -439,12 +439,14 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progre
         for n, video in enumerate(videos, 1):
             current = video
             out_dir = watch.out_dir_for(video, args.out)
-            if watch.already_done(video, out_dir):
+            state = watch.run_state(video, out_dir)
+            if state == "done":
                 skipped += 1
                 current = None
                 log(f"({n}/{len(videos)}) {video.name}: already has clips, skipping")
                 continue
-            log(f"({n}/{len(videos)}) {video.name}")
+            changed = ", changed since its clips were made, replacing them" if state == "changed" else ""
+            log(f"({n}/{len(videos)}) {video.name}{changed}")
             srt = None if args.no_captions else sidecar(video)
             try:
                 manifest = run(job_from_args(args, video, out_dir, srt), log=log,

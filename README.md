@@ -212,7 +212,7 @@ When a run fails it prints `error: ...` and exits with 1 (3 when ffmpeg isn't in
 clipwright watch "D:/Videos/OBS" --platform shorts --layout follow
 ```
 
-Waits for new recordings in the folder and clips each one once it's finished. A file counts as finished when it has stopped growing for 10 seconds (`--settle`), so it works with OBS without any plugin. Partial downloads (`.part`, `.tmp`) are ignored, subfolders aren't watched, and recordings that already have a `manifest.json` are skipped, so you can stop and restart it any time. Takes the same clip options as a normal run; `-o` sets where the `<name>_shorts` folders go.
+Waits for new recordings in the folder and clips each one once it's finished. A file counts as finished when it has stopped growing for 10 seconds (`--settle`), so it works with OBS without any plugin. Partial downloads (`.part`, `.tmp`) are ignored, subfolders aren't watched, and recordings that already have a `manifest.json` are skipped, so you can stop and restart it any time. A recording saved over under the same name (a fixed OBS file name, a remux in place) is clipped again and its earlier clips are replaced. Takes the same clip options as a normal run; `-o` sets where the `<name>_shorts` folders go.
 
 ## Review in the browser
 
