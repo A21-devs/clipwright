@@ -554,8 +554,11 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress, note: Log
     output folder, for callers that report waits separately from the log (the MCP server)."""
     info = probe(job.source)
     # taken before the analysis: if the file is replaced while this runs, the manifest still
-    # describes the one the clips came from, and watch runs the new one (#281)
-    source_fingerprint = cache.fingerprint(info.path)
+    # describes the one the clips came from, and watch runs the new one (#281). Without one (the
+    # file went away after probe) the manifest is written as before and watch counts it as done
+    source_fingerprint: dict[str, int] | None = None
+    with contextlib.suppress(OSError):
+        source_fingerprint = cache.fingerprint(info.path)
     log(f"{info.path.name}: {info.duration / 60:.1f} min, {info.width}x{info.height} @ {info.fps:.0f}fps")
     sig, words = analyze(info, job, log, progress)
     # scored once, the report draws the same windows the clips were picked from
