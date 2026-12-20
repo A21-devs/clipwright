@@ -168,6 +168,17 @@ def test_holder_and_stale_in(tmp_path: Path):
     assert folderlock.stale_in(lock) == 0.0
 
 
+@pytest.mark.parametrize("ahead", [1e-6, 1.0, 3600.0])
+def test_stale_in_never_exceeds_stale_after_for_a_future_mtime(tmp_path: Path, ahead: float):
+    """The file system's clock can be ahead of time.time() (#275): by a hair on Windows right after
+    the file is written, or by a lot on a shared folder whose server runs ahead."""
+    lock = tmp_path / "x.lock"
+    lock.write_text("1 x\n")
+    now = time.time()
+    os.utime(lock, (now + ahead, now + ahead))
+    assert folderlock.stale_in(lock, now) == folderlock.STALE_AFTER
+
+
 def test_waiting_can_be_given_up(tmp_path: Path):
     lock = tmp_path / "x.lock"
     lock.write_text("someone else\n")  # fresh, so it's held

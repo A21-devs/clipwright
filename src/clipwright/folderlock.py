@@ -107,12 +107,15 @@ def _is_stale(path: Path, now: float) -> bool:
 
 def stale_in(path: Path, now: float | None = None) -> float | None:
     """Seconds until a lock file held by someone else counts as stale, from its last heartbeat.
-    None if it isn't there."""
+    None if it isn't there. Never more than STALE_AFTER: the file's mtime is the file system's
+    clock, not time.time(), and on Windows a file written a moment ago can be a fraction of a
+    microsecond in the future (#275), so an age below 0 counts as 0."""
     now = time.time() if now is None else now
     try:
-        return max(0.0, STALE_AFTER - (now - path.stat().st_mtime))
+        age = max(0.0, now - path.stat().st_mtime)
     except OSError:
         return None
+    return max(0.0, STALE_AFTER - age)
 
 
 def _heartbeat(path: Path, stop: threading.Event) -> None:
