@@ -186,6 +186,17 @@ def test_parse_job_rejects(video: Path, patch: dict[str, Any], msg: str):
         parse_job({"video": str(video), **patch})
 
 
+def test_parse_job_refuses_an_out_that_is_a_file(video: Path):
+    out = video.parent / "fake.mp4"
+    out.write_bytes(b"x")
+    with pytest.raises(BadRequest, match=r"^out .*fake\.mp4 is a file, not a folder$"):
+        parse_job({"video": str(video), "out": str(out)})
+    # a folder that's there, or one that isn't yet, is fine
+    assert parse_job({"video": str(video), "out": str(video.parent)}).out_dir == video.parent.resolve()
+    new = video.parent / "new"
+    assert parse_job({"video": str(video), "out": str(new)}).out_dir == new.resolve()
+
+
 def test_parse_job_checks_the_whisper_model_before_the_run(video: Path, monkeypatch: pytest.MonkeyPatch):
     # faster-whisper's list (#256), not read from an install here: CI's test env doesn't have it
     from clipwright import transcribe
