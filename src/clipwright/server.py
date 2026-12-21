@@ -260,6 +260,9 @@ def parse_job(body: dict[str, Any]) -> Job:
     if out is not None and not isinstance(out, str):
         raise BadRequest("out must be a folder path")
     out_dir = Path(out).expanduser().resolve() if out else None
+    if out_dir is not None and out_dir.exists() and not out_dir.is_dir():
+        # run() would only fail at its mkdir, after the whole analysis (#283)
+        raise BadRequest(f"out {out} is a file, not a folder")
     if out_dir is None and url is None:
         out_dir = src.with_name(f"{src.stem}_shorts")
     return Job(

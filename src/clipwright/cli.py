@@ -189,6 +189,10 @@ def check_job_args(args: argparse.Namespace) -> str | None:
         return "--copy writes from the transcript, so it can't be used with --no-captions"
     if args.pick and args.no_captions:
         return "--pick reads the transcript, so it can't be used with --no-captions"
+    out = getattr(args, "out", None)
+    if out is not None and out.exists() and not out.is_dir():
+        # run() would only fail at its mkdir, after the whole analysis, with the raw OS error (#283)
+        return f"-o {out} is a file, not a folder"
     if args.count < 1:
         return "--count must be at least 1"
     if isinstance(args.keywords, str):  # the raw --keywords text, None when it isn't given

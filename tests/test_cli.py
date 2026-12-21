@@ -233,3 +233,20 @@ def test_hook_without_captions_warns_once_for_a_folder(tmp_path: Path, capsys):
     assert main([str(tmp_path), "--hook", "--no-captions", "--no-progress"]) == 2
     out = capsys.readouterr()
     assert out.out.count("warning: --hook") == 1 and "no videos" in out.err
+
+
+def test_out_that_is_a_file_is_refused_before_the_run(tmp_path: Path, capsys, monkeypatch):
+    import clipwright.cli as cli
+
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"not really a video")
+    out = tmp_path / "fake.mp4"
+    out.write_bytes(b"x")
+    monkeypatch.setattr(cli, "run", lambda *a, **k: pytest.fail("the run started"))
+    assert main([str(video), "--no-captions", "-o", str(out)]) == 2
+    assert capsys.readouterr().err.strip() == f"error: -o {out} is a file, not a folder"
+    # a folder run and watch take the same check
+    assert main([str(tmp_path), "--no-captions", "-o", str(out)]) == 2
+    assert "is a file, not a folder" in capsys.readouterr().err
+    assert main(["watch", str(tmp_path), "--no-captions", "-o", str(out)]) == 2
+    assert "is a file, not a folder" in capsys.readouterr().err
