@@ -548,6 +548,22 @@ def dead_share(sig: segment.Signals) -> float:
     return float(np.count_nonzero(dead)) / len(sig.loudness)
 
 
+def short_run_note(sig: segment.Signals, opt: segment.Options, kept: int) -> str:
+    """The note for a run that got `kept` clips, fewer than opt.count. When opt.count clips of
+    --min with the gap between them can't fit in the video at all, the length is the reason,
+    whatever is on screen (#282); only when there was room does a mostly dead video get blamed."""
+    some = f"{kept} clip{'s' if kept != 1 else ''}"
+    fit = f"only {some} fit, not {opt.count}"
+    if opt.count * opt.min_len + (opt.count - 1) * opt.min_gap > sig.duration:
+        return fit
+    dead = dead_share(sig)
+    if dead < 0.25:
+        return fit
+    # without a transcript there's no telling whether anyone talks, only that nothing is loud
+    quiet = "no speech or sound" if sig.speech is not None else "nothing loud"
+    return f"only {some} worth keeping, not {opt.count} ({dead:.0%} of the video is a still screen with {quiet})"
+
+
 def run(job: Job, log: Log = print, progress: Progress = _no_progress, note: Log | None = None) -> Path:
     """Analyzes job.source, picks and renders the clips and writes manifest.json; returns its path.
     `note` also gets the message when the run has to wait for another process writing to the
@@ -579,10 +595,7 @@ def run(job: Job, log: Log = print, progress: Progress = _no_progress, note: Log
                                "in this video")
         raise RuntimeError("no clips found, is the video shorter than --min?")
     if len(clips) < job.clips.count:
-        # a short video simply has no room for more, that's not a judgement on what's in it
-        dead, some = dead_share(sig), f"{len(clips)} clip{'s' if len(clips) != 1 else ''}"
-        log(f"only {some} worth keeping, not {job.clips.count} ({dead:.0%} of the video is a still screen "
-            "with no speech or sound)" if dead >= 0.25 else f"only {some} fit, not {job.clips.count}")
+        log(short_run_note(sig, job.clips, len(clips)))
 
     if sig.silent_audio and job.render.normalize_audio:
         # every loudness pass on a silent track ends in "nothing to normalize" (about 2s a clip).

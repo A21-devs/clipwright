@@ -478,3 +478,29 @@ def test_the_ai_shortlist_is_plain_greedy():
 def test_no_room_for_more_than_one():
     cands = [Clip(0, 20, 1.0), Clip(10, 30, 2.0), Clip(5, 25, 0.5)]
     assert pick(cands, Options(count=3, min_gap=5)) == [Clip(10, 30, 2.0)]
+
+
+def test_short_run_note_blames_the_length_when_the_clips_cant_fit():
+    from clipwright.pipeline import short_run_note
+
+    sig = frozen()  # 300 s, 80% of it a still screen
+    # three 100 s clips with 5 s gaps need 310 s: the length is the reason, not the still screen
+    assert short_run_note(sig, Options(count=3, min_len=100), 1) == "only 1 clip fit, not 3"
+    # 12 s video, -n 2 at any --min (#282)
+    short = replace(sig, loudness=np.zeros(24), motion=None, still=np.ones(24, dtype=bool))
+    assert short_run_note(short, Options(count=2, min_len=5), 1) == "only 1 clip fit, not 2"
+    # room for three 95 s clips (295 s): now the still screen is the reason
+    note = short_run_note(sig, Options(count=3, min_len=95), 2)
+    assert note.startswith("only 2 clips worth keeping, not 3 (80% of the video is a still screen")
+
+
+def test_short_run_note_only_mentions_speech_with_a_transcript():
+    from clipwright.pipeline import short_run_note
+
+    sig = frozen()
+    opt = Options(count=3, min_len=20)
+    assert short_run_note(sig, opt, 2).endswith("still screen with nothing loud)")
+    talk = np.zeros(600)
+    assert short_run_note(replace(sig, speech=talk), opt, 2).endswith("still screen with no speech or sound)")
+    # a moving video with room to spare just didn't have more
+    assert short_run_note(replace(sig, still=None), opt, 2) == "only 2 clips fit, not 3"
