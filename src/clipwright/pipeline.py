@@ -554,7 +554,9 @@ def short_run_note(sig: segment.Signals, opt: segment.Options, kept: int) -> str
     whatever is on screen (#282); only when there was room does a mostly dead video get blamed."""
     some = f"{kept} clip{'s' if kept != 1 else ''}"
     fit = f"only {some} fit, not {opt.count}"
-    if opt.count * opt.min_len + (opt.count - 1) * opt.min_gap > sig.duration:
+    # with --jumpcut --min counts seconds of sound (segment.candidates), so the pauses are no room
+    room = sig.duration - sum(b - a for a, b in sig.pauses or ())
+    if opt.count * opt.min_len + (opt.count - 1) * opt.min_gap > room:
         return fit
     dead = dead_share(sig)
     if dead < 0.25:

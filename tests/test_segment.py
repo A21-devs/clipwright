@@ -504,3 +504,13 @@ def test_short_run_note_only_mentions_speech_with_a_transcript():
     assert short_run_note(replace(sig, speech=talk), opt, 2).endswith("still screen with no speech or sound)")
     # a moving video with room to spare just didn't have more
     assert short_run_note(replace(sig, still=None), opt, 2) == "only 2 clips fit, not 3"
+
+
+def test_short_run_note_counts_jumpcut_pauses_as_no_room():
+    from clipwright.pipeline import short_run_note
+
+    # 60 s still screen with 25 s of pauses: 2 x 20 s + 5 s gap fits 60 s but not the 35 s of sound
+    sig = Signals(0.5, np.zeros(120), still=np.ones(120, dtype=bool), pauses=((5.0, 20.0), (30.0, 40.0)))
+    assert short_run_note(sig, Options(count=2, min_len=20), 1) == "only 1 clip fit, not 2"
+    assert short_run_note(replace(sig, pauses=()), Options(count=2, min_len=20), 1).startswith(
+        "only 1 clip worth keeping, not 2 (")
