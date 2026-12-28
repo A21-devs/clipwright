@@ -133,6 +133,7 @@ def test_a_folder_run_stops_before_the_first_video(whisper_source: Path, no_run:
     folder.mkdir()
     for name in ("a.mp4", "b.mp4"):
         (folder / name).write_bytes(b"x")
+    (folder / "a.srt").touch()  # only the second video needs whisper
     assert cli.main([str(folder), "--no-progress", "--language", "xx"]) == 2
     assert "--language 'xx'" in capsys.readouterr().err
     assert no_run == []
@@ -145,16 +146,48 @@ def test_cli_lowercases_the_language(whisper_source: Path, no_run: list[Any], tm
     assert no_run[0].language == "en"
 
 
-@pytest.mark.parametrize("extra", [["--no-captions"], ["--srt", "SRT"]])
+@pytest.mark.parametrize("extra", [["--no-captions"], ["--srt", "SRT"], []])
 def test_not_checked_when_whisper_wont_run(whisper_source: Path, no_run: list[Any], tmp_path: Path,
                                            extra: list[str]):
     video = tmp_path / "v.mp4"
     video.write_bytes(b"x")
-    srt = tmp_path / "v.srt"
+    srt = tmp_path / ("other.srt" if "--srt" in extra else "v.srt")
     srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
     extra = [str(srt) if a == "SRT" else a for a in extra]
     assert cli.main([str(video), "--no-progress", "--model", "smal", "--language", "xx", *extra]) == 0
     assert len(no_run) == 1
+    assert no_run[0].srt == (None if "--no-captions" in extra else srt)
+
+
+def test_folder_only_needs_subtitles(whisper_source: Path, no_run: list[Any], tmp_path: Path):
+    from clipwright import menu
+
+    for name in ("a.mp4", "a.srt", "b.mkv", "b.SRT", "unfinished.part.mp4"):
+        (tmp_path / name).touch()
+    argv = [str(tmp_path), "--no-progress", "--model", "smal", "--language", "xx"]
+    assert menu.check(argv) is None
+    assert cli.main(argv) == 0
+    assert [job.srt.stem for job in no_run] == ["a", "b"]
+
+
+def test_skipped_video_does_not_need_whisper(whisper_source: Path, no_run: list[Any], tmp_path: Path):
+    (tmp_path / "a.mp4").touch()
+    (tmp_path / "b.mp4").touch()
+    (tmp_path / "b.srt").touch()
+    out = tmp_path / "out"
+    (out / "a_shorts").mkdir(parents=True)
+    (out / "a_shorts" / "manifest.json").write_text(json.dumps({"source": str(tmp_path / "a.mp4")}))
+    assert cli.main([str(tmp_path), "-o", str(out), "--language", "xx"]) == 0
+    assert [job.source.name for job in no_run] == ["b.mp4"]
+
+
+def test_link_still_checks_before_downloading(whisper_source: Path, monkeypatch: pytest.MonkeyPatch,
+                                             capsys: pytest.CaptureFixture[str]):
+    monkeypatch.setattr(cli.download, "available", lambda: True)
+    monkeypatch.setattr(cli.download, "download", lambda *a, **kw: pytest.fail("started download"))
+    monkeypatch.setattr(cli, "sidecar", lambda video: pytest.fail("looked for subtitles for a link"))
+    assert cli.main(["https://example.com/video", "--model", "smal"]) == 2
+    assert "--model 'smal'" in capsys.readouterr().err
 
 
 def test_offered_models_are_ones_faster_whisper_downloads():

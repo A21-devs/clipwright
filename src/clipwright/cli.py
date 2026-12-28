@@ -180,7 +180,30 @@ def _print_warnings(args: argparse.Namespace, log: Callable[[str], None]) -> Non
         log(f"warning: {line}")
 
 
-def check_job_args(args: argparse.Namespace) -> str | None:
+def _folder_videos(folder: Path) -> list[Path]:
+    from . import watch
+
+    return sorted(p for p in folder.iterdir() if p.is_file() and watch.is_candidate(p))
+
+
+def _needs_whisper(args: argparse.Namespace, videos: list[Path] | None) -> bool:
+    if args.no_captions or getattr(args, "srt", None) is not None:
+        return False
+    source = getattr(args, "video", None)
+    if source is None or download.is_url(str(source)):
+        return True  # watch and links don't know their subtitles yet
+    if videos is None:
+        path = Path(source)
+        if not path.is_dir():
+            return sidecar(path) is None
+        videos = _folder_videos(path)  # the menu checks the folder before starting the run
+    from . import watch
+
+    return any(sidecar(p) is None and watch.run_state(p, watch.out_dir_for(p, args.out)) != "done"
+               for p in videos)
+
+
+def check_job_args(args: argparse.Namespace, videos: list[Path] | None = None) -> str | None:
     """Validates the shared job options (filling in min/max from --platform). Returns an error
     message, or None when they're fine."""
     if args.layout == "speaker" and not speaker.available():
@@ -204,9 +227,9 @@ def check_job_args(args: argparse.Namespace) -> str | None:
             return '--keywords needs at least one word, like --keywords "clutch,no way"'
     if args.keywords and args.no_captions:
         return "--keywords looks for words in the transcript, so it can't be used with --no-captions"
-    if not args.no_captions and getattr(args, "srt", None) is None:
+    if _needs_whisper(args, videos):
         # whisper only says so once it's loaded, after the audio decode and the scene scan, and in
-        # a folder run again for every video. An --srt run doesn't load it
+        # a folder run again for every video
         if (err := transcribe.check_model(args.model)) is not None:
             return f"--model {err}"
         if args.language is not None:
@@ -352,7 +375,8 @@ def main(argv: list[str] | None = None) -> int:
         return mcp_main()
     args = build_parser().parse_args(argv)
     url = args.video if download.is_url(args.video) else None
-    args.video = Path(args.video)
+    if url is None:
+        args.video = Path(args.video)
     bar = progress_bar(args)
     log: Callable[[str], None] = _stderr if args.json else print
     if bar is not None:
@@ -423,11 +447,11 @@ def batch_main(args: argparse.Namespace, log: Callable[[str], None], bar: progre
     if args.srt is not None:
         print("error: --srt is for one video; in a folder each video uses its own <name>.srt", file=sys.stderr)
         return 2
-    if (err := check_job_args(args)) is not None:
+    videos = _folder_videos(args.video)
+    if (err := check_job_args(args, videos)) is not None:
         print(f"error: {err}", file=sys.stderr)
         return 2
     _print_warnings(args, log)
-    videos = sorted(p for p in args.video.iterdir() if p.is_file() and watch.is_candidate(p))
     if not videos:
         print(f"error: no videos in {args.video}", file=sys.stderr)
         return 2
